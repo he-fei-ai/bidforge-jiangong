@@ -7,6 +7,12 @@
 *.css  text eol=lf
 *.md   text eol=lf
 
+# 后端生产源统一 CRLF（仓库既有字节契约：生产源纯 CRLF / 新测试与文档 LF）。
+# `text eol=crlf` = 索引内归一为 LF、任何平台检出均为 CRLF —— 新文件即使以 LF
+# 提交，检出后仍是 CRLF，字节契约不会因编辑器/平台差异再次漂移。
+# 测试（backend/tests/**）与工具脚本不在本策略内：按契约保持 LF。
+backend/app/**/*.py  text eol=crlf
+
 # 脚本保持原样，不做任何换行/编码转换（start_all.bat 为 GBK + CRLF）
 *.bat  -text
 *.cmd  -text
