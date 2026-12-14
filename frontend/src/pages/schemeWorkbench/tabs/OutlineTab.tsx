@@ -48,6 +48,8 @@ import type { MultiSectionHint, OutlineNodeInput, WorkbenchSection } from "../wo
 import { OutlineTreeActions } from "../OutlineTreeActions";
 import { OutlineVersionsPanel } from "../OutlineVersionsPanel";
 import { OutlineNodeBudgetPanel } from "../OutlineNodeBudgetPanel";
+// ✅ R253（2026-12-15）：目录模板实例化入口（POST .../outline/instantiate）
+import { OutlineInstantiateButton } from "../OutlineInstantiateModal";
 import { TaskControlButtons } from "../TaskControlButtons";
 // ✅ 可拖拽分隔（2026-11-16）：目录生成 Tab 顶部信息区 ↔ 目录树编辑卡之间可拖拽调整高度
 import { SplitPane } from "../../../components/SplitPane";
@@ -329,6 +331,15 @@ export function OutlineTab({
         <Button icon={<FolderOpenOutlined />} onClick={openLibraryPicker} disabled={outlineBusy}>
           从目录库套用
         </Button>
+        {/* ✅ R253（2026-12-15）：按方案名称选标准模板 → 已确认事实填充预览，
+            确认后才整表写入（后端开关 outline_instantiate_enabled 默认关闭）。 */}
+        <OutlineInstantiateButton
+          projectId={projectId}
+          schemeId={schemeId}
+          msg={msg}
+          disabled={outlineBusy}
+          onApplied={onOutlineRestored}
+        />
         <Tooltip
           title={
             lastUpload

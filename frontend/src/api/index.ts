@@ -88,6 +88,8 @@ import type {
 import type { OutlineSavePayload, GenerateOutlineOmpPayload, FeatureFlags } from "../types/api";
 // ✅ R252（2026-12-15）：四项依据输入台账（GET /sse/input-coverage/{scheme_id}）
 import type { InputCoverageResponse } from "../types/inputCoverage";
+// ✅ R253（2026-12-15）：目录模板实例化（POST .../outline/instantiate?dry_run=）
+import type { OutlineInstanceApply, OutlineInstancePreview } from "../types/outlineInstance";
 // ✅ R179 Phase H（2026-11-07）：文种标签 / 缺陷账本 / 可复核底稿的前后端契约类型
 import type { GenreResponse } from "../types/genre";
 import type {
@@ -476,6 +478,24 @@ export const outlineLibraryApi = {
   batchReview: (data: OutlineBatchReviewPayload) => api.post("/outline-library/batch-review", data),
   export: (id: string, format: string = "text") =>
     api.get(`/outline-library/${id}/export`, { params: { format } }),
+};
+
+// ✅ R253（2026-12-15）：目录模板实例化（R179 Phase B，受 outline_instantiate_enabled
+//    控制，默认关闭 → 后端 404「目录模板实例化功能未启用」）。
+//    dry_run 走 query：true 只预览不落库，false 整表重建 sections。
+export const outlineInstanceApi = {
+  preview: (projectId: string, schemeId: string, signal?: AbortSignal) =>
+    api.post<OutlineInstancePreview>(
+      `/projects/${projectId}/schemes/${schemeId}/outline/instantiate`,
+      null,
+      { params: { dry_run: true }, timeout: 120000, signal },
+    ),
+  apply: (projectId: string, schemeId: string) =>
+    api.post<OutlineInstanceApply>(
+      `/projects/${projectId}/schemes/${schemeId}/outline/instantiate`,
+      null,
+      { params: { dry_run: false }, timeout: 120000 },
+    ),
 };
 
 // 上传目录识别
