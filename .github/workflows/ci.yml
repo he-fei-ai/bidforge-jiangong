@@ -35,6 +35,18 @@ jobs:
       - name: Install Playwright Chromium
         run: python -m playwright install --with-deps chromium
 
+      # 依赖 pin 可解析性（上游索引）——**非阻断**。
+      # 目的：pin 是以上游 PyPI 为准的；本地/内网滞后镜像曾把真实存在的版本
+      # 报成「不存在」，导致把 pin 误改成低版本（详见 CONTRIBUTING.md「依赖 pin 的
+      # 可解析性」）。这里用上游索引做 dry-run（不安装），只在日志里提示；
+      # 网络抖动/上游限流不应拦合并，故 continue-on-error。
+      - name: Verify pins resolve on upstream PyPI (non-blocking)
+        continue-on-error: true
+        run: |
+          python -m pip install --dry-run --quiet \
+            --index-url https://pypi.org/simple \
+            -r requirements.txt
+
       - name: Ruff
         run: ruff check .
 

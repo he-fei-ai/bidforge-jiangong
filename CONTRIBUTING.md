@@ -45,6 +45,29 @@ fix(export): 表格侧叠行拆分与尾部空列裁剪
 - 观察腿转正标准（与 `smoke-windows` 相同）：连续 10 次 run 全绿，且期间未暴露 3.14 特有的依赖或行为问题 ⇒ 此时把阻断腿的 `python-version` 切到 3.14，并删除观察腿。
 - 切腿之前不要只改一边：只改 pin 或只改 CI 解释器，都会让「声明版本 / 实装版本 / CI 版本」再次分叉。
 
+## 依赖 pin 的可解析性（镜像滞后坑）
+
+`backend/requirements*.txt` 与 `chart-gap-filler/requirements.txt` 全部 pin 死版本，**pin 以 PyPI 上游为准**。
+若本地或企业内网配置了滞后镜像（实测 `PIP_INDEX_URL=mirrors.volces.com` 曾把
+`uvicorn==0.49.0` / `python-multipart==0.0.32` / `aiosqlite==0.22.1` 解析成「版本不存在」），
+会得到**假**的「pin 写错了」结论，进而误降级依赖（例如 `aiosqlite<0.22` 缺 `Connection.stop()`，
+会让 `close_db` 关不掉工作线程、进程退出挂死）。
+
+判定流程（先取证，再改 pin）：
+
+```bash
+# ① 用上游索引做 dry-run（不装任何东西）；退出码 0 = 全部 pin 可解析
+PIP_INDEX_URL=https://pypi.org/simple pip install --dry-run -r backend/requirements.txt
+PIP_INDEX_URL=https://pypi.org/simple pip install --dry-run -r chart-gap-filler/requirements.txt
+
+# ② 单个包查上游到底有哪些版本
+PIP_INDEX_URL=https://pypi.org/simple pip index versions <pkg>
+```
+
+CI（`.github/workflows/ci.yml` backend job）另有一个**非阻断**步骤
+「Verify pins resolve on upstream PyPI」跑同一 dry-run：只在日志里黄标提示，
+不拦合并（避免把网络抖动做成假红）。真要让 pin 生效，仍以「重跑全量回归后的实测值」为准。
+
 ## ruff 升级的前置条件
 
 当前 ruff pin 为 `0.6.9`。换成实测的 `0.16.2` 会新增 5 条 I001（`app/routers/global_facts.py`、`app/routers/sse_handlers.py`、`app/services/bid_section_extraction.py`、`app/services/consistency_scanner.py`、`app/services/preflight_engine.py`），且 0.16.2 的 `ruff format --check` 会因 Annotation range bug panic。升 ruff 的前置条件：先单独提交修完这 5 处 import 排序，并换到不 panic 的版本，再改 pin。
