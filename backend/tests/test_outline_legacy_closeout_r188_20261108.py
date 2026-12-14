@@ -11,7 +11,7 @@
   L10 编号回滚注入图表重挂回调
   L11 L1 瞬态错误单次重试 + 裸 issues 数组容忍
   L12 7 处 getattr fallback 反向修正 + boost 死配置注释诚实化
-  L13 start_all.bat 数据目录断链自检
+  L13 一键启动脚本（运行软件.bat）数据目录断链自检
   L14 upload_outline 恢复 clip_text_logged 截断留痕
   L9  前端 UI 可达化（snapshot_id / roots_locked / checkpoint_failed）
 
@@ -352,7 +352,9 @@ class TestRestoreRollbackStartup:
         assert "resync_fn=_resync_rollback_charts" in sse
 
     def test_startup_junction_health_check(self):
-        raw = (ROOT / "start_all.bat").read_bytes()
+        # 仓库唯一的一键启动脚本是 GBK+CRLF 的 ``运行软件.bat``（README 里沿用的
+        # 历史名 ``start_all.bat`` 在库内不存在；勿改名/勿转码，见 .gitattributes）。
+        raw = (ROOT / "运行软件.bat").read_bytes()
         assert b"R188: data junction health check" in raw
         assert b"sys.exit(0 if pathlib.Path(sys.argv[1]).is_dir() else 1)" in raw
         # 只提示、不自动改链接（R187 教训 1）：mklink 只出现在 echo 行里一次
