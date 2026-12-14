@@ -604,6 +604,20 @@ def repair_mermaid(code: str) -> str:
 #    靠 /prompts API），collect_json_response / AIMessage 仍由存留函数消费。
 
 
+def _image_cache_key(
+    prompt: str, style: str, section_size: str, provider_name: str, scene: str
+) -> str:
+    """图片生成缓存键的唯一事实源：``prompt|style|size|provider|scene`` 的 MD5。
+
+    ``scene`` 参与键：同一 Prompt 在「工程示意图 / 真实照片」等不同场景下配置与
+    适配器可能不同，不纳入则跨场景互串命中（拿到另一场景的图）。测试与实现共用
+    本函数，避免两边各自拼串再次漂移。
+    """
+    return hashlib.md5(
+        f"{prompt}|{style}|{section_size}|{provider_name}|{scene}".encode()
+    ).hexdigest()
+
+
 async def generate_illustration_image(
     provider: Any,
     prompt: str,
@@ -638,10 +652,8 @@ async def generate_illustration_image(
     """
     from .image_providers.registry import ProviderRegistry
 
-    # ---- 图片生成缓存（基于 MD5，含 provider_name 避免切换 provider 后误命中） ----
-    _cache_key = hashlib.md5(
-        f"{prompt}|{style}|{section_size}|{provider_name}|{scene}".encode()
-    ).hexdigest()
+    # ---- 图片生成缓存（键由 _image_cache_key 单点派生，含 provider_name/scene） ----
+    _cache_key = _image_cache_key(prompt, style, section_size, provider_name, scene)
     with _image_cache_lock:
         _cached_entry = _IMAGE_CACHE.get(_cache_key)
         if _cached_entry is not None:

@@ -88,14 +88,11 @@ class TestImageEngineR196:
     @pytest.mark.asyncio
     async def test_a3_success_cache_ttl_expiry(self, monkeypatch):
         """R196-3：成功 URL 超过 TTL 后不再命中（签名 URL 死链防护）。"""
-        import hashlib
-
         from app.services.ai import image_engine as ie
 
-        # 缓存 key 与 generate_illustration_image 同式（prompt|style|size|provider 的 md5）
-        key = hashlib.md5(
-            "一张施工示意图|engineering_diagram|16:9|agnes".encode()
-        ).hexdigest()
+        # ✅ 2026-12-14 重锚：键改由实现侧单点派生（`_image_cache_key`，含 scene），
+        #    测试不再手抄拼接式 —— 旧写法漏了 scene 导致恒不命中（假红两条）。
+        key = ie._image_cache_key("一张施工示意图", "engineering_diagram", "16:9", "agnes", "")
         with ie._image_cache_lock:
             ie._IMAGE_CACHE.clear()
             ie._IMAGE_CACHE[key] = ("http://stale/signed-url", time.monotonic() - ie._IMAGE_SUCCESS_TTL - 10)
@@ -109,11 +106,9 @@ class TestImageEngineR196:
     @pytest.mark.asyncio
     async def test_a4_success_cache_fresh_hit(self, monkeypatch):
         """TTL 内的正常命中逐字保持：返回 URL 不走生成链。"""
-        import hashlib
-
         from app.services.ai import image_engine as ie
 
-        key = hashlib.md5("一张施工示意图|engineering_diagram|16:9|agnes".encode()).hexdigest()
+        key = ie._image_cache_key("一张施工示意图", "engineering_diagram", "16:9", "agnes", "")
         ie._image_cache_set(key, "http://fresh/url")
         out = await self._call(image_config={"image_enabled": False})
         assert out == "http://fresh/url"

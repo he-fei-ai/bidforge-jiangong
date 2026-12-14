@@ -60,10 +60,21 @@ class TestInflightRegistry:
         E._export_inflight_unregister(None)
 
     def test_key_is_casefolded_for_windows(self):
-        """Windows 上大小写不敏感，键必须 normcase 后才能正确命中保护。"""
+        """键必须由 ``normcase`` 派生；大小写不敏感只是 Windows 的文件系统属性。
+
+        ✅ 2026-12-14 重锚（意图保留、强度不减）：原断言在 POSIX 上恒红 ——
+        ``os.path.normcase`` 在 POSIX 是**恒等函数**，两个仅大小写不同的路径本就
+        应当是两个键。现分两层锁：①「键 == normcase(路径)」跨平台恒成立（单一
+        事实源，防有人改成手工 casefold）；②Windows 上必须互等（真实需求），
+        POSIX 上必须**不**互等（防无条件 casefold 把两个真实文件混成一个键）。
+        """
         a = Path("C:/EXPORTS/S1_ABCD1234_X.docx")
         b = Path("C:/exports/s1_abcd1234_x.docx")
-        assert E._export_inflight_key(a) == E._export_inflight_key(b)
+        assert E._export_inflight_key(a) == os.path.normcase(str(a))
+        if os.name == "nt":
+            assert E._export_inflight_key(a) == E._export_inflight_key(b)
+        else:
+            assert E._export_inflight_key(a) != E._export_inflight_key(b)
 
 
 class TestGcSkipsInflight:
