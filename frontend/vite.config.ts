@@ -138,10 +138,25 @@ export default defineConfig({
         // 注意：mermaid 故意不列在此处 —— 它内部大量使用动态 import 自行分包
         //      （flowDiagram / ganttDiagram / sequenceDiagram / katex ...），
         //      手动收编反而会把它们合并成一个巨型 chunk，劣化首屏。
-        manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router-dom"],
-          "vendor-antd": ["antd", "@ant-design/icons"],
-          "vendor-markdown": ["marked", "dompurify"],
+        //
+        // ✅ R251（2026-12-15）：vendor-antd 单 chunk 1.22MB（gzip 383KB）触顶，
+        //    改为按**包边界**切分（不改任何业务导入，纯产物分包）：
+        //      vendor-react       React 运行时（必须单例，最稳定）
+        //      vendor-antd        antd 本体
+        //      vendor-rc          antd 的 rc-* 组件基座（体积大、变动独立）
+        //      vendor-antd-icons  图标集（按需 tree-shake 后仍很大）
+        //      vendor-markdown    既有分组（marked + dompurify）
+        //    其它 node_modules 交给 rollup 默认行为（含 mermaid 的自行分包）。
+        manualChunks(id: string) {
+          if (!id.includes("node_modules")) return undefined;
+          if (/[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/.test(id)) {
+            return "vendor-react";
+          }
+          if (id.includes("@ant-design/icons")) return "vendor-antd-icons";
+          if (/[\\/]node_modules[\\/]antd[\\/]/.test(id)) return "vendor-antd";
+          if (/[\\/]node_modules[\\/](rc-[^\\/]+|@rc-component[\\/][^\\/]+)[\\/]/.test(id)) return "vendor-rc";
+          if (/[\\/]node_modules[\\/](marked|dompurify)[\\/]/.test(id)) return "vendor-markdown";
+          return undefined;
         },
       },
     },
