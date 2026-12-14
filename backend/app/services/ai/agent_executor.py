@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 from app.config import settings
 from app.services.ai.omp_engine_router import EngineChoice
 from app.services.ai.omp_rpc import OmpRpcSession, binary_exists
-from app.services.ai.omp_safety import assert_tool_allowlist
+from app.services.ai.omp_safety import assert_tool_allowlist, resolve_workspace_path
 
 logger = logging.getLogger("ai_provider.agent_executor")
 # ============================ 配置（动态读取，禁止硬编码） ============================
