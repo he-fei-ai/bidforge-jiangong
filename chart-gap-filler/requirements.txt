@@ -1,5 +1,12 @@
 # docchart 依赖（Python >= 3.10）
-matplotlib>=3.8
-python-docx>=1.1
-PyYAML>=6.0        # 可选：使用 .yaml 配置文件时需要
-pytest>=8.0        # 仅测试
+#
+# pin 纪律（与 backend/requirements.txt 一致）：只列直接依赖并锁死版本；
+# 升级须单独提交并跑本目录测试（`python -m pytest`）。
+# 实测基线：Python 3.13.5 + pytest 9.1.0，2026-12-15 全量 59 passed（3.08s）。
+# 此前全部是 `>=` 下限（matplotlib>=3.8 等）→ 干净环境装到什么版本不确定，
+# 且 `matplotlib` 缺失时 4 个测试文件在收集期直接 error。
+
+matplotlib==3.11.2     # 图表渲染；3.11.2 为实测通过版本（无头环境走 Agg 后端）
+python-docx==1.2.0     # DOCX 读写；与 backend/requirements.txt 的同名 pin 对齐
+PyYAML==6.0.3         # 可选：使用 .yaml 配置文件时需要（config.example.yaml）
+pytest==9.1.0          # 仅测试；与 backend/requirements-dev.txt 的 pin 对齐
