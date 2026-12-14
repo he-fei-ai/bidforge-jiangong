@@ -22,7 +22,8 @@ R250（2026-12-15）重写说明 —— 口径变更与计数差异
 ------------------------------------------------
 1. **旧工具缺失**：R202 当时用的扫描脚本从未入库，仓库里只有「结果」（本文件的
    登记表与基线常量）；`tools/prompt_bare_slice_scan.py` 在 R202–R249 期间**不存在**，
-   棘轮因此 1F+8E（工具缺失 + 8 个用例 ImportError/FileNotFound）。
+   棘轮因此 2F+8E（工具缺失：2 例断言 SCANNER.exists()，8 例 fixture/CLI 用例
+   FileNotFoundError），连带 test_prompt_r204 的 test_truncation_ratchet_still_green 1F。
 2. **旧基线不可复现**：旧数字（登记 23 / 非模型可见 61 / 合计 84）由已丢失的临时
    脚本产出，且旧口径只认 ``x[:整型常量>=200]`` 与 ``x[:max_chars]``；同一条 ``(path,
    code)`` 出现多处时按 AST 节点计数，与按 ``(path, code)`` 建键的登记表**不可对齐**
