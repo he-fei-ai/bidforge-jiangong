@@ -18,12 +18,15 @@
 
 import ast
 import inspect
+import os
 import re
 import sqlite3
 
 import pytest
 
-BACKEND = __file__.rsplit("\\", 2)[0]
+# 后端根用 os.path 推导：``__file__`` 在 Windows 用 ``\``、在 POSIX 用 ``/``，
+# 按分隔符切分会把测试文件自身当目录（Linux 下 NotADirectoryError）。
+BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _src_of(path: str) -> str:
@@ -32,8 +35,6 @@ def _src_of(path: str) -> str:
 
 
 def _app_path(*parts: str) -> str:
-    import os
-
     return os.path.join(BACKEND, "app", *parts)
 
 
