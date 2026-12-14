@@ -314,8 +314,18 @@ class TestNonPrefixRecomputeReachable:
 _ROOT = Path(__file__).resolve().parents[2]
 
 
+def _repo_path(rel: str) -> Path:
+    """仓库相对路径 → 绝对路径。
+
+    下方字面量沿用 Windows 反斜杠写法（历史口径），POSIX 上反斜杠是普通字符，
+    直接拼路径会得到 ``frontend\\src\\…`` 这种不存在的文件名（Linux 下
+    FileNotFoundError），故统一把分隔符归一后再拼接。
+    """
+    return _ROOT / rel.replace("\\", "/")
+
+
 def _read_src(rel: str) -> str:
-    return io.open(_ROOT / rel, encoding="utf-8-sig").read()
+    return io.open(_repo_path(rel), encoding="utf-8-sig").read()
 
 
 class TestFrontendWiringParity:
@@ -450,7 +460,7 @@ _FE_TOUCHED = (
 
 
 def _read_bytes(rel: str) -> bytes:
-    return io.open(_ROOT / rel, "rb").read()
+    return io.open(_repo_path(rel), "rb").read()
 
 
 class TestFrontendByteIntegrity:
