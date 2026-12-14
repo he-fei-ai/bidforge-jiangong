@@ -53,6 +53,8 @@ import { FactsAdjustPanel } from "../FactsAdjustPanel";
 // ✅ 可拖拽分隔（2026-11-16）：全局事实 Tab 顶部（统计/操作/筛选/资料）↔ 分组事实列表之间可拖拽调整高度
 import { SplitPane } from "../../../components/SplitPane";
 import { FactsChapterCoveragePanel } from "../FactsChapterCoveragePanel";
+// ✅ R252（2026-12-15）：四项依据输入覆盖台账（GET /sse/input-coverage/{scheme_id}）
+import { InputCoveragePanel } from "../InputCoveragePanel";
 import { FactsDiagnosticsPanel } from "../FactsDiagnosticsPanel";
 import { FactsExtractProgressCard } from "../FactsExtractProgressCard";
 import { FactsGroupList } from "../FactsGroupList";
@@ -566,6 +568,10 @@ export function FactsTab({
               与上方 DiagnosticsPanel 口径不同（那个查必填字段覆盖率，
               这个查各章实际落了多少条事实 + 缺哪些字段）。 */}
       <FactsChapterCoveragePanel stats={factsSummary} titles={factChapterTitles} />
+
+      {/* ✅ R252（2026-12-15）：四项依据输入台账（解析提取 / 全局事实 / 施工内容 /
+          编制要求）是否真正进入生成链路 —— 只读快照，未覆盖项显式列原因。 */}
+      {id && <InputCoveragePanel schemeId={id} />}
 
       {/* ===== 上次提取的分段失败详情（部分未完成时可见）===== */}
       {/* ✅ 组件级可测（2026-09-21）：渲染抽到模块级 FactsSegmentFailuresAlert */}

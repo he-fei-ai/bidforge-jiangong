@@ -86,6 +86,8 @@ import type {
   SseSoftStopMarker,
 } from "../types/api";
 import type { OutlineSavePayload, GenerateOutlineOmpPayload, FeatureFlags } from "../types/api";
+// ✅ R252（2026-12-15）：四项依据输入台账（GET /sse/input-coverage/{scheme_id}）
+import type { InputCoverageResponse } from "../types/inputCoverage";
 // ✅ R179 Phase H（2026-11-07）：文种标签 / 缺陷账本 / 可复核底稿的前后端契约类型
 import type { GenreResponse } from "../types/genre";
 import type {
@@ -1013,6 +1015,13 @@ export const reviewApi = {
     api.get(`/schemes/${schemeId}/review/records`, {
       params: { section_id: sectionId || "", limit, offset },
     }),
+};
+
+// ✅ R252（2026-12-15）：四项依据输入台账（只读快照，供「输入覆盖」面板使用）。
+//    与生成链路解耦：不触发任何 AI / 写库，方案不存在时后端 404。
+export const inputCoverageApi = {
+  get: (schemeId: string, signal?: AbortSignal) =>
+    api.get<InputCoverageResponse>(`/sse/input-coverage/${schemeId}`, { signal }),
 };
 
 // 全文一致性 Agent 修复（扫描 → 仲裁 → 定向修复 → 确认/回滚）
