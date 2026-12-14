@@ -26,6 +26,11 @@ from app.services.ai.omp_safety import assert_tool_allowlist
 
 logger = logging.getLogger("ai_provider.omp_rpc")
 
+#: stderr 消费者保留的尾部行数（诊断用，防止无界累积）。
+_STDERR_TAIL_LINES = 20
+#: 收尾时等待子进程退出的上限（秒）；管道异常时不得无限期挂住。
+_KILL_WAIT_TIMEOUT = 5.0
+
 
 def _try_json(line: bytes) -> dict | None:
     """把一行 stdout 解析为 JSON 对象；非 JSON（日志等）返回 None。"""
@@ -153,6 +158,14 @@ class OmpRpcSession:
             stderr=asyncio.subprocess.PIPE,
             env=proc_env,
         )
+        # ✅ 2026-12-14（P1 · 管道死锁）：stderr 必须**有人读**。
+        #    此前拉起子进程时 `stderr=PIPE` 却从不消费 —— omp 只要往 stderr 写满
+        #    管道缓冲（Linux 64KiB；打日志/重试/弃权原因都会写），子进程就阻塞在
+        #    write，再也不读 stdin / 写 stdout，而父进程在 run_prompt 里等 stdout 帧，
+        #    两边互等直到 rpc_timeout（表现为「omp 无响应」且拿不到任何原因）。
+        #    这里起一个后台消费者持续读空 stderr，只留尾部若干行用于诊断。
+        self._stderr_tail: list[str] = []
+        self._stderr_task: asyncio.Task | None = asyncio.create_task(self._drain_stderr())
         # 等待 ready 握手帧
         try:
             async with asyncio.timeout(self._rpc_timeout):
@@ -182,7 +195,7 @@ class OmpRpcSession:
             if not self.alive():
                 await self.start()
             prompt_id = "p" + uuid.uuid4().hex
-            self._send({"id": prompt_id, "type": "prompt", "message": text})
+            await self._send({"id": prompt_id, "type": "prompt", "message": text})
             frames: list[dict] = []
             try:
                 async with asyncio.timeout(self._rpc_timeout):
@@ -209,9 +222,36 @@ class OmpRpcSession:
                 await self._kill()
                 raise RuntimeError(f"omp 单次 prompt 超过 {self._rpc_timeout}s 未返回 prompt_result")
 
-    def _send(self, obj: dict) -> None:
+    async def _drain_stderr(self) -> None:
+        """后台消费子进程 stderr（防止写满管道阻塞子进程），只留尾部用于诊断。"""
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return
+        try:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip()
+                if not text:
+                    continue
+                tail = getattr(self, "_stderr_tail", None)
+                if tail is not None:
+                    tail.append(text)
+                    del tail[:-_STDERR_TAIL_LINES]
+                logger.debug("omp stderr: %s", text)
+        except asyncio.CancelledError:  # pragma: no cover - 正常收尾路径
+            raise
+        except Exception:  # noqa: BLE001 - 诊断通道异常不得影响主协议
+            logger.debug("omp stderr 消费者异常（忽略）", exc_info=True)
+
+    async def _send(self, obj: dict) -> None:
         assert self._proc and self._proc.stdin is not None
         self._proc.stdin.write((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+        # ✅ 2026-12-14（P1 · stdin 背压）：write() 只是入缓冲，必须 drain()
+        #    才会在缓冲超水位时让出控制权；否则大 prompt 在内存里无界堆积，
+        #    且管道异常（EPIPE）不会在这里暴露。
+        await self._proc.stdin.drain()
 
     async def _kill(self) -> None:
         if self._proc is None:
@@ -222,9 +262,21 @@ class OmpRpcSession:
             logger.debug("_kill: stdin close ignored")
         try:
             self._proc.kill()
-            await self._proc.wait()
-        except Exception:  # noqa: BLE001 - 进程可能已自然终止
-            logger.debug("_kill: kill/wait ignored")
+            # 加了 stderr 消费者后进程能正常退出；仍兜一层超时，
+            # 避免管道异常时 wait() 无限期挂住收尾流程。
+            await asyncio.wait_for(self._proc.wait(), timeout=_KILL_WAIT_TIMEOUT)
+        except Exception:  # noqa: BLE001 - 进程可能已自然终止 / 等待超时
+            logger.debug("_kill: kill/wait ignored", exc_info=True)
+        task = getattr(self, "_stderr_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - 收尾阶段不再抛
+                logger.debug("_kill: stderr 消费者收尾异常（忽略）", exc_info=True)
+        self._stderr_task = None
         self._proc = None
 
     async def stop(self, *, cleanup_workspace: bool = False) -> None:
