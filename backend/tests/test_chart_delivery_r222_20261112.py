@@ -37,7 +37,11 @@ def _real_png() -> bytes:
     from PIL import Image
 
     buf = BytesIO()
-    Image.new("RGB", (32, 24), "white").save(buf, format="PNG")
+    # ⚠️ 画布尺寸不能太小：``_chart_probe`` 把「字节数 <= 100」判为坏图（过小启发式，
+    #    防代理截断残片）。32×24 纯白 PNG 实测只有 95 字节 → 「正常出图」用例会被
+    #    误判成 render_or_probe_failed（Linux + Pillow 12.2/13.0 均可复现）。
+    #    改用 16:9 画布（480×270 纯白 ≈ 1KB），与真实图表产物体积同量级。
+    Image.new("RGB", (480, 270), "white").save(buf, format="PNG")
     return buf.getvalue()
 
 
