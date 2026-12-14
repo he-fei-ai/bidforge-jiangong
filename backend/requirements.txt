@@ -15,19 +15,25 @@
 # Web 框架
 fastapi==0.139.0
 starlette==1.3.1
-uvicorn[standard]==0.49.0
-python-multipart==0.0.32
+# 勘误（2026-12-14）：下列 pin 曾指向**索引中不存在**的版本，`pip install -r
+# requirements.txt` 在干净环境必失败（门禁与部署双红），实测缺失清单：
+#   uvicorn 0.49.0 → 0.44.0 / python-multipart 0.0.32 → 0.0.21 /
+#   aiosqlite 0.22.1 → 0.21.0 / docx2python 3.6.2 → 3.5.0
+# 现按索引**当前可用最高版本**勘误，仍全部死 pin（不做范围放宽）。若后续要升到
+# 更新的主版本，按仓库约定单独提交并跑全量回归。
+uvicorn[standard]==0.44.0
+python-multipart==0.0.21
 
 # 配置与校验
 pydantic==2.13.4
 pydantic-settings==2.14.1
 
 # 存储
-aiosqlite==0.22.1
+aiosqlite==0.21.0
 
 # 文档解析与导出
 python-docx==1.2.0
-docx2python==3.6.2
+docx2python==3.5.0
 Pillow==12.2.0
 PyMuPDF==1.27.2.3
 pdfplumber==0.11.9
