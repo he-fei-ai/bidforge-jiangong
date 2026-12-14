@@ -17,6 +17,27 @@
 
 ⚠️ 只跑本文件：
     cd backend && py -3.14 -m pytest tests/test_prompt_bare_slice_scan_ratchet_20261109.py -q
+
+R250（2026-12-15）重写说明 —— 口径变更与计数差异
+------------------------------------------------
+1. **旧工具缺失**：R202 当时用的扫描脚本从未入库，仓库里只有「结果」（本文件的
+   登记表与基线常量）；`tools/prompt_bare_slice_scan.py` 在 R202–R249 期间**不存在**，
+   棘轮因此 1F+8E（工具缺失 + 8 个用例 ImportError/FileNotFound）。
+2. **旧基线不可复现**：旧数字（登记 23 / 非模型可见 61 / 合计 84）由已丢失的临时
+   脚本产出，且旧口径只认 ``x[:整型常量>=200]`` 与 ``x[:max_chars]``；同一条 ``(path,
+   code)`` 出现多处时按 AST 节点计数，与按 ``(path, code)`` 建键的登记表**不可对齐**
+   （R244 §2.3 已登记该失真）。任何人拿到旧基线都复现不出同一组数字。
+3. **新扫描器算法**（实现与常量见 tools/prompt_bare_slice_scan.py 模块文档）：
+   AST 遍历 ``Subscript``，切片为 ``[:upper]`` 且 upper 是「整型常量 ≥200」或
+   「裸名字」即命中；留痕判定四规则 —— R1 位于裁剪原语实参内、R2 所在函数体内
+   调用裁剪原语（委托返回）、R3 切片前后 ±5 行有日志/指标/可见标记、R4 切片在
+   裁剪原语实现模块内；模型可见 = 作用域名拆词后命中 :data:`MODEL_VISIBLE_SCOPE_TOKENS`。
+4. **计数口径变更**：计数单位由「AST 切片节点」改为「去重后的 ``(path, code)``」，
+   使 ``零留痕总数 == 非模型可见 + len(MODEL_FACING_REGISTRY)`` 成为可复核恒等式。
+5. **新旧数字差异**：登记 23 → **31**、非模型可见 61 → **110**、合计 84 → **141**。
+   增长全部来自口径放宽（裸名字上限一律纳入，不再只认 ``max_chars``）与新增功能
+   （omp / facts_builder / 图表 / 导出等轮次），逐条理由见登记表；这是**放宽扫描面
+   后的事实基线**，不是护栏放松（L1 仍要求逐条写理由，L2 仍锁数量不增）。
 """
 
 from __future__ import annotations
@@ -43,124 +64,168 @@ def _load_scanner():
     return mod
 
 
+def _unregistered(result, registry) -> list[str]:
+    """未登记的模型可见零留痕裸切（真实棘轮与自检变异共用同一判定）。"""
+    return [f"{h.path}:{h.line}  {h.code}" for h in result.model_facing_zero_ledger if (h.path, h.code) not in registry]
+
+
 #: 模型可见路径上的零留痕裸切登记表：(文件相对路径, 归一化代码片段) → 理由。
 #:
 #: 登记纪律（同 ``_IRRELEVANT_LIMITS``）：
 #: * 每条必须写明「为什么这不是模型可见的静默丢字」；
 #: * 代码改了就删条目（不再匹配即僵尸 → 棘轮报错）；
 #: * 新增裸切必须先登记理由，不能默默出现。
+#:
+#: 键的 ``code`` 形态由扫描器定义：``作用域名: 切片源码``（空白折叠成单空格）。
+#: 本轮（R250）按真实扫描产出重新登记，条数与「新旧差异」见模块文档 §5。
 MODEL_FACING_REGISTRY: dict[tuple[str, str], str] = {
     (
+        "routers/_sse_outline_build.py",
+        "_budgeted_truncate_sections: body[:alloc]",
+    ): "目录生成按小节比例分配预算：**每个小节标题都保留**（只截正文），"
+    "被截小节数随返回报告 `truncated_sections` 交调用方记账，属有界预算而非静默丢字。",
+    (
+        "routers/ai_config/models.py",
+        "_fetch_models_list: redact_sensitive_text(resp.text)[:300]",
+    ): "拉取模型清单失败时的 **HTTP 错误摘要**（已脱敏，回前端诊断），不进提示词。",
+    (
+        "routers/ai_config/models.py",
+        "_fetch_models_list: models[:_MODEL_LIST_MAX]",
+    ): "模型清单**条目数**上限（每条完整保留），配置页展示用，非文本截断。",
+    (
         "routers/bid_analysis.py",
-        'msg += f"（首个失败原因：{errors[0][:200]}）"',
-    ): "失败原因**摘要**（给人看的提示语），不进模型提示词；错误全文在日志/审计里。",
+        "_missing_required_message: errors[0][:200]",
+    ): "多条缺失项里**首个失败原因摘要**（给人看的提示语），不进模型提示词；"
+    "错误全文在日志/审计里。",
     (
-        "routers/global_facts.py",
-        'clean.append({"op": "delete", "fact_id": fid, "reason": str(op.get("reason") or "")[:200]})',
-    ): "调整操作的**原因字段**（落库审计），非模型输入。",
-    (
-        "routers/global_facts_docs.py",
-        "head = text[:MAX_PARSED_CHARS]",
-    ): "解析后**入库**的正文头部（函数同时返回 truncated 布尔标记，截断事实有留痕）。",
-    (
-        "routers/global_facts_docs.py",
-        "files = files[:max_files]",
-    ): "上传**文件个数**上限（每份文件完整保留），非文本截断。",
-    (
-        "routers/global_facts_docs.py",
-        "name = name[:_MAX_SAFE_FILENAME_CHARS]",
-    ): "**文件名**安全截断（落库文件系统路径），与模型输入无关。",
-    (
-        "services/ai/mermaid_service.py",
-        "code=code[:200],",
-    ): "Mermaid 渲染失败时的**错误载荷**（诊断用），不进提示词。",
-    (
-        "services/ai/mermaid_service.py",
-        'f"Docker 服务返回 HTTP {resp.status_code}: {redact_sensitive_text(resp.text)[:200]}",',
-    ): "HTTP 错误响应摘要（诊断用），不进提示词。",
-    (
-        "services/ai/mermaid_service.py",
-        'f"Railway 服务返回 HTTP {resp.status_code}: {redact_sensitive_text(resp.text)[:200]}",',
-    ): "HTTP 错误响应摘要（诊断用），不进提示词。",
-    (
-        "services/ai/provider_factory.py",
-        "return redact_sensitive_text(msg)[:300]",
-    ): "异常**摘要**（已脱敏，写入 ai_audit_logs / 返回前端），不进提示词。",
-    (
-        "services/bid_section_context.py",
-        "kept = [item for item in cleaned if item][:_MAX_EVIDENCE]",
-    ): "依据**条目数**上限（每条依据完整保留），非文本截断。",
-    (
-        "services/content_utils.py",
-        "for s in siblings[:max_siblings]:",
-    ): "同级章节**条目数**上限（每条完整保留），非文本截断。",
-    (
-        "services/facts_enrich.py",
-        "for it in _items[:_MAX_PROMPT_FACTS]:",
-    ): "事实**条目数**上限（每条完整保留），非文本截断；R247 起超限另有 WARNING 留痕（总数/上限），非静默丢字。",
-    (
-        "services/facts_enrich.py",
-        'for raw in obj["facts"][:_MAX_FINALIZE_FACT]:',
-    ): "事实**条目数**上限（每条完整保留），非文本截断。",
-    (
-        "services/facts_patches.py",
-        'return first_line[:_TITLE_MAX_CHARS] or f"补充事实项{index + 1}"',
-    ): "事实**标题**派生上限（标题本身是短名词短语，且下游按标题匹配，不承载正文语义）。",
-    (
-        "services/facts_patches.py",
-        "return head[:_TITLE_MAX_CHARS]",
-    ): "事实**标题**派生上限（同上）。",
-    (
-        "services/outline_integrity.py",
-        "for r in items[:_SAMPLE_LIMIT]",
-    ): "目录完整性诊断的**采样条目数**上限，诊断用不进提示词。",
-    (
-        "services/review_autofix.py",
-        'for code in (finding.get("evidence") or [])[:MAX_TARGETS]:',
-    ): "待定位的**标准编号条目数**上限（每条完整），非文本截断。",
-    (
-        "services/standards_registry.py",
-        "hits = match_categories(scheme_name, scheme_type, section_title)[:max_categories]",
-    ): "标准**分类条目数**上限（每类标准清单完整保留），非文本截断。",
+        "routers/compliance.py",
+        "_facts_prompt_text: val[:_FACT_PROMPT_VALUE_CAP]",
+    ): "合规提示词里单个事实取值的上限，超限**追加省略号**（模型可见标记），非静默丢字。",
     (
         "routers/sections.py",
-        "brief = brief[:8000]",
-    ): "omp 目录生成提示词的项目简介**安全上限**（注释已写明防超长撑爆 omp 上下文/提示词预算），防御性截断，非信息丢失。",
+        "generate_outline_via_omp: brief[:8000]",
+    ): "omp 目录生成提示词的项目简介**安全上限**（注释已写明防超长撑爆 omp 上下文/"
+    "提示词预算），防御性有界截断。",
+    (
+        "routers/sse_handlers.py",
+        "_degrade_section_done_payload: content[:keep]",
+    ): "章节完成事件**体积降级**：显式回传 `truncated` / `truncated_chars` / `kept_chars` / "
+    "`content_ref` / `truncation_note`（前端与模型都看得到），且正文已落库可重取。",
+    (
+        "routers/system.py",
+        "_build_activity_snapshot: tasks[:limit]",
+    ): "活动快照的**任务条目数**上限（每条完整保留），运维面板展示用，非文本截断。",
     (
         "services/ai/omp_agent_roles.py",
-        '"项目简报（完整版见 CONTEXT.md）：" + brief[:2000],',
-    ): "提示词内嵌的**项目简报摘要**（完整版见 CONTEXT.md，模型可从工作区读取全文），仅防提示词膨胀。",
+        "build_outline_prompts: brief[:2000]",
+    ): "提示词内嵌的**项目简报摘要**（完整版见 CONTEXT.md，模型可从工作区读全文），仅防提示词膨胀。",
     (
         "services/ai/omp_agent_roles.py",
-        '"目录树摘要：" + outline_digest[:4000],',
+        "build_content_prompts: outline_digest[:4000]",
     ): "提示词内嵌的**目录树摘要上限**（全文以 CONTEXT.md 为准），仅防提示词膨胀。",
     (
         "services/ai/omp_safety.py",
-        "secret_files = secret_like_paths(sorted(os.listdir(workspace_root))[:200])",
+        "safety_summary: sorted(os.listdir(workspace_root))[:200]",
     ): "密钥文件点名只取**前 200 个条目**（每项完整保留），是文件个数上限而非文本截断。",
     (
         "services/ai/omp_task_agent.py",
-        'f"omp 最终回复（截断）：{raw_text[:200]}"',
-    ): "**错误消息摘要**（诊断用，含截断标记），非模型输入内容。",
+        "generate_outline: raw_text[:200]",
+    ): "**错误消息摘要**（诊断用、自带「截断」字样），非模型输入内容。",
+    (
+        "services/ai/provider_factory.py",
+        "_error_summary: redact_sensitive_text(msg)[:300]",
+    ): "异常**摘要**（已脱敏，写入 ai_audit_logs / 返回前端），不进提示词。",
+    (
+        "services/ai/providers/openai_compatible.py",
+        "chat: redact_sensitive_text(str(data))[:200]",
+    ): "厂商返回空 choices/content 时的**异常载荷摘要**（诊断用），不进提示词。",
+    (
+        "services/audit_service.py",
+        "prompt_snapshot_json: txt[:limit]",
+    ): "审计用的**提示词快照**存储上限（落库留档），同时回传 `{role}_truncated` / "
+    "`{role}_chars` 显式标记，非发给模型的那份文本。",
+    (
+        "services/bid_section_context.py",
+        "_join_evidence: [item for item in cleaned if item][:_MAX_EVIDENCE]",
+    ): "依据**条目数**上限（每条依据完整保留），非文本截断。",
+    (
+        "services/consistency_scanner.py",
+        "_clip_section_content: text[:limit]",
+    ): "章正文裁剪**追加模型可见说明**「本章正文已截断，原文 N 字」，非静默丢字。",
+    (
+        "services/content_utils.py",
+        "build_sibling_context: siblings[:max_siblings]",
+    ): "同级章节**条目数**上限（每条完整保留），非文本截断。",
+    (
+        "services/duplicate_detection.py",
+        "find_cross_section_copies: groups[:MAX_COPY_GROUPS]",
+    ): "重复组**条目数**上限，且同返回 `truncated` / `overflow` 标记，非静默丢弃。",
+    (
+        "services/facts_builder.py",
+        "_render_facts_text: body[:_keep_n]",
+    ): "事实预算分配后的切片，截断量记入 `truncated_out` 账本（区分「截断注入」与「整条丢弃」）。",
+    (
+        "services/facts_builder.py",
+        "_render_facts_text: (content or \"\")[:per_fact]",
+    ): "单条事实值上限（被选中行豁免），截断由 `truncated_out` 旁路记账，非静默。",
+    (
+        "services/facts_builder.py",
+        "render_outline_chapter_facts: _clipped[:_nl]",
+    ): "数据字典按**最后一个完整行**收刀并追加模型可见说明「数据字典超出本章预算已截断」。",
+    (
+        "services/facts_enrich.py",
+        "items_to_prompt_json: _items[:_MAX_PROMPT_FACTS]",
+    ): "事实**条目数**上限（每条完整保留），R247 起超限另有 WARNING 留痕（总数/上限）。",
+    (
+        "services/facts_extractor.py",
+        "_split_fact_line: line[:best_idx]",
+    ): "按**分隔符位置**切分 name/value（best_idx 是分隔符下标），不是文本截断。",
+    (
+        "services/facts_patches.py",
+        "derive_title_from_content: head[:_TITLE_MAX_CHARS]",
+    ): "事实**标题**派生上限（标题本身是短名词短语，下游按标题匹配，不承载正文语义）。",
+    (
+        "services/facts_patches.py",
+        "derive_title_from_content: first_line[:_TITLE_MAX_CHARS]",
+    ): "事实**标题**派生上限（同上）。",
+    (
+        "services/repair_agent.py",
+        "limit_repair_sections: ranked[:max_sections]",
+    ): "待修复章节**条目数**上限（每条完整保留），非文本截断。",
+    (
+        "services/review_autofix.py",
+        "_context: snippet[:300]",
+    ): "审核回显上下文裁剪**追加模型可见标记**「上下文已截断」。",
+    (
+        "services/review_autofix.py",
+        "_fix_each_section: ranked[:AUTOFIX_MAX_SECTIONS]",
+    ): "自动修复章节**条目数**上限（每条完整保留），非文本截断。",
+    (
+        "services/review_autofix.py",
+        "_locate_whole_section: content[:200]",
+    ): "整章型问题的**定位片段**（前端回显定位用），非模型输入。",
+    (
+        "services/standards_registry.py",
+        "get_standards_text: match_categories(scheme_name, scheme_type, section_title)[:max_categories]",
+    ): "标准**分类条目数**上限（每类标准清单完整保留），非文本截断。",
 }
 
 #: 非模型可见路径零留痕裸切的**数量基线**（L2 计数棘轮）。
 #:
-#: 口径：这些截断丢的是「文件名 / 错误摘要 / 条目个数 / 解析头部」等
-#: 非模型输入内容，不影响模型看到的文本 —— 但**新增**仍需审视，故锁数量不增。
-#: 确需新增时必须同时写明理由并更新本常量（棘轮会因数量变化报错）。
+#: 口径（R250 重写后）：计数单位 = 去重后的 `(path, code)` 命中处；模型可见与否
+#: 由「作用域名整词命中 MODEL_VISIBLE_SCOPE_TOKENS」判定（词表见扫描器模块）。
+#: 该口径下恒等式成立：`零留痕总数(141) == 非模型可见(110) + len(登记表)(31)`。
 #:
-#: R243（2026-11-14）审计：基线自 R202 的 51 处增至 60 处，逐条核对均为近期
-#: omp / agent-engine / hifi / export 轮次（R230-R242）引入的**良性有界截断**：
-#: 文件条目数上限（omp_workflow / omp_diagnostics / image_engine / mermaid_gantt /
-#: export `[:_EXPORT_FINDING_SECTION_CAP]`）、错误/失败摘要（agent_engine executors
-#: 与 gateway / omp_workflow manual_review / export `text[:limit]`）、安全文件名
-#: 截断（export `name[:max_base]`）。全部为计数/诊断/预览类，不进入模型可见文本。
-#: R243 的 +1 条：routers/sections.py `run_omp_workflow` 里 `brief[:8000]` 安全上限，
-#: 与已登记模型可见的 `generate_outline_via_omp` 同模式；因作用域名不含模型可见词
-#: （omp 未入词表）而分类为非模型可见，实为有界且发往模型可见的安全截断（同记账
-#: 后提示词预算）。登记为基线增长并写明理由。
-NON_MODEL_FACING_BASELINE = 61
+#: 历史（可复核）：R202 记 61，R243 记 60→61，R244 复核 61。旧数字由**未入库的
+#: 临时脚本**产出、且按 AST 节点计数（同一 `(path, code)` 多处会重复计数，与按
+#: `(path, code)` 建键的登记表不可对齐），无法复现 → R250 起按真实扫描器重登记：
+#: 非模型可见 110 处。增长来自口径放宽（裸名字上限一律纳入，不再只认 `max_chars`）
+#: 与 R230-R249 新增功能（omp 工作流 / facts_builder / 图表 / 导出），逐条可核对。
+#:
+#: 纪律不变：这些截断丢的是「文件名 / 错误摘要 / 条目个数 / 解析头部」等非模型
+#: 输入内容，但**新增**仍需审视 —— 确需新增时必须同时写明理由并更新本常量
+#: （数量变化会让 L2 棘轮报错）。
+NON_MODEL_FACING_BASELINE = 110
 
 
 @pytest.fixture(scope="module")
@@ -185,23 +250,80 @@ class TestScannerTool:
         scanner, _result = scan_result
         assert scanner.main(["--root", str(APP)]) in (0, 1)
 
+    def test_cli_is_green_when_registry_complete(self, scan_result):
+        """CLI 必须真的读登记表比对，而不是恒返回 0：登记完整时退出码为 0。"""
+        scanner, _result = scan_result
+        assert scanner.main(["--root", str(APP), "--quiet"]) == 0
+
+
+class TestScanAlgorithmIsVerifiable:
+    """扫描算法自检：往真实源码的**内存副本**里注入代码，验证判定链真的在工作。"""
+
+    INJECTED = '''
+
+def build_prompt_context(raw: str) -> str:
+    """自检用注入函数（只在内存副本里存在，不落盘）。"""
+    return raw[:4096]
+'''
+
+    def test_detector_flags_injected_bare_slice(self):
+        """注入一处未登记的模型可见裸切 → 扫描器必须报出且判为未登记。"""
+        scanner = _load_scanner()
+        source = (APP / "services" / "content_utils.py").read_text(encoding="utf-8")
+        result = scanner.scan_sources({"services/content_utils.py": source + self.INJECTED}, 200)
+        injected = [h for h in result.model_facing_zero_ledger if h.scope == "build_prompt_context"]
+        assert injected, "扫描器未报出注入的模型可见裸切（检测失效）"
+        assert injected[0].code == "build_prompt_context: raw[:4096]"
+        assert _unregistered(result, MODEL_FACING_REGISTRY), "注入的裸切未被判为未登记"
+
+    def test_detector_accepts_ledgered_variant(self):
+        """同一处切片改走裁剪原语（实参内 / 函数内委托）→ 必须判为已留痕。"""
+        scanner = _load_scanner()
+        source = (APP / "services" / "content_utils.py").read_text(encoding="utf-8")
+        ledgered = '''
+
+def build_prompt_context(raw: str) -> str:
+    """自检用注入函数：同一处切片改走裁剪原语。"""
+    from app.services.prompt_material_guard import clip_text_notice
+
+    return clip_text_notice(raw[:4096], 4096, "上下文")
+'''
+        result = scanner.scan_sources({"services/content_utils.py": source + ledgered}, 200)
+        hits = [h for h in result.hits if h.scope == "build_prompt_context"]
+        assert hits, "扫描器未看到注入的切片（检测失效）"
+        assert all(h.ledgered for h in hits), "走裁剪原语的切片被误判为零留痕"
+        assert not [h for h in result.model_facing_zero_ledger if h.scope == "build_prompt_context"]
+
+    def test_dropping_a_registry_entry_turns_ratchet_red(self, scan_result):
+        """变异验证：去掉任一条登记项，L1 棘轮必须转红（登记表与扫描面不得脱节）。"""
+        scanner, result = scan_result
+        assert not _unregistered(result, MODEL_FACING_REGISTRY), "真实基线应当是绿的（先修基线再谈变异）"
+        victim = sorted(MODEL_FACING_REGISTRY)[0]
+        reduced = {k: v for k, v in MODEL_FACING_REGISTRY.items() if k != victim}
+        offenders = _unregistered(result, reduced)
+        assert offenders, "去掉一条登记项后棘轮仍绿 → 登记表与扫描结果脱节"
+        assert any(victim[1] in item for item in offenders), f"被删条目未出现在违规列表：{victim}"
+
+    def test_zombie_detection_turns_ratchet_red(self, scan_result):
+        """变异验证：给登记表塞一条不存在的条目，僵尸判定必须转红。"""
+        scanner, result = scan_result
+        assert not scanner.zombies(result, MODEL_FACING_REGISTRY)
+        stale = dict(MODEL_FACING_REGISTRY)
+        stale[("services/content_utils.py", "not_a_real_slice: x[:4096]")] = "自检用假条目"
+        assert scanner.zombies(result, stale), "僵尸条目未被检出"
+
 
 class TestModelFacingRatchet:
     def test_no_unregistered_model_facing_bare_slice(self, scan_result):
         """L1：模型可见路径的零留痕裸切必须逐条登记。"""
         scanner, result = scan_result
-        offenders = []
-        for hit in result.model_facing_zero_ledger:
-            key = (hit.path, hit.code)
-            if key not in MODEL_FACING_REGISTRY:
-                offenders.append(f"{hit.path}:{hit.line}  {hit.code}")
+        offenders = _unregistered(result, MODEL_FACING_REGISTRY)
         assert not offenders, "以下模型可见裸切未登记（新增截断必须先写理由）：\n" + "\n".join(offenders)
 
     def test_registry_has_no_zombie_entries(self, scan_result):
         """L1 反向：登记条目若已不存在 → 必须删除（白名单不许悄悄长回来）。"""
         scanner, result = scan_result
-        actual = {(h.path, h.code) for h in result.model_facing_zero_ledger}
-        zombies = sorted(f"{p} :: {c}" for (p, c) in MODEL_FACING_REGISTRY if (p, c) not in actual)
+        zombies = sorted(f"{p} :: {c}" for (p, c) in scanner.zombies(result, MODEL_FACING_REGISTRY))
         assert not zombies, "登记表存在僵尸条目（对应代码已修掉或已改写，须删除）：\n" + "\n".join(zombies)
 
     def test_registry_entries_have_reasons(self):
