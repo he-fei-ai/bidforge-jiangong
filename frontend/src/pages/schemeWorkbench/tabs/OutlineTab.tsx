@@ -50,6 +50,8 @@ import { OutlineVersionsPanel } from "../OutlineVersionsPanel";
 import { OutlineNodeBudgetPanel } from "../OutlineNodeBudgetPanel";
 // ✅ R253（2026-12-15）：目录模板实例化入口（POST .../outline/instantiate）
 import { OutlineInstantiateButton } from "../OutlineInstantiateModal";
+// ✅ R254（2026-12-15）：omp 挂起任务看板（人工介入）
+import { OmpPausedPanel } from "../OmpPausedPanel";
 import { TaskControlButtons } from "../TaskControlButtons";
 // ✅ 可拖拽分隔（2026-11-16）：目录生成 Tab 顶部信息区 ↔ 目录树编辑卡之间可拖拽调整高度
 import { SplitPane } from "../../../components/SplitPane";
@@ -389,6 +391,12 @@ export function OutlineTab({
       </Space>
 
       {/* ✅ 目录生成进度已统一到页面顶部进度区（此处不再重复渲染第二个进度条） */}
+
+      {/* ✅ R254（2026-12-15）：omp 全链失败 → 挂起任务看板（查看现场 + 人工恢复）。
+          仅在 omp 旁路开启时显示，空态时只占一行说明，不改变主链路界面。 */}
+      {ompTaskEnabled && (
+        <OmpPausedPanel schemeId={schemeId} msg={msg} onResumed={onOutlineRestored} />
+      )}
 
       {/* ✅ R181 N1：目录版本列表 + 二次确认回退（后端已强制失效缓存） */}
       <OutlineVersionsPanel schemeId={schemeId} msg={msg} onRestored={onOutlineRestored} />

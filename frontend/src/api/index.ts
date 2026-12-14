@@ -90,6 +90,12 @@ import type { OutlineSavePayload, GenerateOutlineOmpPayload, FeatureFlags } from
 import type { InputCoverageResponse } from "../types/inputCoverage";
 // ✅ R253（2026-12-15）：目录模板实例化（POST .../outline/instantiate?dry_run=）
 import type { OutlineInstanceApply, OutlineInstancePreview } from "../types/outlineInstance";
+// ✅ R254（2026-12-15）：omp 挂起任务（人工介入看板）
+import type {
+  OmpAgentResumeResult,
+  OmpPausedListResponse,
+  OmpPausedRecord,
+} from "../types/ompAgent";
 // ✅ R179 Phase H（2026-11-07）：文种标签 / 缺陷账本 / 可复核底稿的前后端契约类型
 import type { GenreResponse } from "../types/genre";
 import type {
@@ -495,6 +501,22 @@ export const outlineInstanceApi = {
       `/projects/${projectId}/schemes/${schemeId}/outline/instantiate`,
       null,
       { params: { dry_run: false }, timeout: 120000 },
+    ),
+};
+
+// ✅ R254（2026-12-15）：omp 挂起任务（人工介入）。
+//    列表/详情为只读；resume 重跑整条 omp 主路径 + 降级链，耗时与目录生成同量级，
+//    故复用 OMP_OUTLINE_TIMEOUT_MS（6 分钟），避免全局 60s 先超时而后端仍在执行。
+export const ompAgentApi = {
+  listPaused: (signal?: AbortSignal) =>
+    api.get<OmpPausedListResponse>("/omp/agent/paused", { signal }),
+  getPaused: (taskId: string) =>
+    api.get<OmpPausedRecord>(`/omp/agent/paused/${encodeURIComponent(taskId)}`),
+  resume: (taskId: string, body?: { instruction?: string }) =>
+    api.post<OmpAgentResumeResult>(
+      `/omp/agent/paused/${encodeURIComponent(taskId)}/resume`,
+      body ?? {},
+      { timeout: OMP_OUTLINE_TIMEOUT_MS },
     ),
 };
 
