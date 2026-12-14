@@ -1462,14 +1462,25 @@ async def _load_active_config() -> dict | None:
         " AND COALESCE(enabled, 1) = 1{extra} ORDER BY updated_at DESC LIMIT 1"
     )
     row = None
-    if env:
-        row = await (await conn.execute(_sql.format(extra=" AND env = ?"), (env,))).fetchone()
-        if not row:
-            row = await (await conn.execute(_sql.format(extra=" AND env = ''"), ())).fetchone()
-            if row:
-                logger.debug("环境 %s 无专用主配置，回落通用主配置", env)
-    else:
-        row = await (await conn.execute(_sql.format(extra=""), ())).fetchone()
+    # ✅ 2026-12-14（fail-soft）：库里**尚无 ai_config 表**时（全新部署首启 / DDL 未跑完 /
+    #    迁移中途 / 只建了部分表的测试库），原实现让
+    #    ``sqlite3.OperationalError: no such table: ai_config`` 直接冒出 AI 调用链顶层，
+    #    把「可退回内置兜底继续生成」变成整条 AI 链路 500。``_fallback_chain()`` 早已
+    #    对同源查询做 ``except Exception`` 兜底，两条读配置路径口径必须一致：
+    #    读不到就按「无主配置」返回 None，由调用方落到内置兜底；且**不写缓存**
+    #    （表可能是刚建出来的，缓存 None 会把恢复往后推一整个 TTL）。
+    try:
+        if env:
+            row = await (await conn.execute(_sql.format(extra=" AND env = ?"), (env,))).fetchone()
+            if not row:
+                row = await (await conn.execute(_sql.format(extra=" AND env = ''"), ())).fetchone()
+                if row:
+                    logger.debug("环境 %s 无专用主配置，回落通用主配置", env)
+        else:
+            row = await (await conn.execute(_sql.format(extra=""), ())).fetchone()
+    except Exception as e:  # noqa: BLE001 - 库未就绪不得打断 AI 调用
+        logger.warning("读取主配置失败，按无主配置继续并回退内置兜底: %s", e)
+        return None
     if row is None:
         # 不再静默：若被忽略的唯一原因是「当前使用但已停用」，给出可执行的修复入口。
         try:
