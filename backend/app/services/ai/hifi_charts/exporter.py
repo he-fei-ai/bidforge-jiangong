@@ -203,24 +203,33 @@ class ChartExporter:
         out_p.parent.mkdir(parents=True, exist_ok=True)
         async with async_playwright() as p:
             browser = await p.chromium.launch(args=["--font-render-hinting=none"])
-            page = await browser.new_page(
-                device_scale_factor=self.scale,
-                viewport={"width": 1500, "height": 1000},
-            )
-            await page.set_content(html, wait_until="networkidle", timeout=self.timeout_ms)
-            await page.wait_for_timeout(400)
-            await page.pdf(
-                path=str(out_p),
-                print_background=True,
-                format="A4",
-                margin={
-                    "top": "16mm",
-                    "bottom": "16mm",
-                    "left": "16mm",
-                    "right": "16mm",
-                },
-            )
-            await browser.close()
+            # ✅ 2026-12-14：渲染中途抛错（页面超时 / 选择器缺失 / 字体异常）此前不会
+            #    关浏览器 —— ``async with async_playwright()`` 退出并不保证 Chromium
+            #    子进程被优雅关闭，长跑服务会累积僵尸浏览器（内存 + 句柄双泄漏）。
+            #    改为 try/finally，关失败也不得掩盖真实的渲染异常。
+            try:
+                page = await browser.new_page(
+                    device_scale_factor=self.scale,
+                    viewport={"width": 1500, "height": 1000},
+                )
+                await page.set_content(html, wait_until="networkidle", timeout=self.timeout_ms)
+                await page.wait_for_timeout(400)
+                await page.pdf(
+                    path=str(out_p),
+                    print_background=True,
+                    format="A4",
+                    margin={
+                        "top": "16mm",
+                        "bottom": "16mm",
+                        "left": "16mm",
+                        "right": "16mm",
+                    },
+                )
+            finally:
+                try:
+                    await browser.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不得掩盖真实渲染异常
+                    _LOGGER.debug("to_pdf: browser.close 失败（忽略）", exc_info=True)
         return str(out_p)
 
     async def to_svg(
@@ -245,13 +254,19 @@ class ChartExporter:
         out_p.parent.mkdir(parents=True, exist_ok=True)
         async with async_playwright() as p:
             browser = await p.chromium.launch()
-            page = await browser.new_page(viewport={"width": 1500, "height": 1000})
-            await page.set_content(html, wait_until="networkidle", timeout=self.timeout_ms)
-            svg = await page.eval_on_selector(
-                selector,
-                "el => el.querySelector('svg') ? el.querySelector('svg').outerHTML : ''",
-            )
-            await browser.close()
+            # ✅ 2026-12-14：同 to_pdf —— 提取失败也必须关浏览器（try/finally）。
+            try:
+                page = await browser.new_page(viewport={"width": 1500, "height": 1000})
+                await page.set_content(html, wait_until="networkidle", timeout=self.timeout_ms)
+                svg = await page.eval_on_selector(
+                    selector,
+                    "el => el.querySelector('svg') ? el.querySelector('svg').outerHTML : ''",
+                )
+            finally:
+                try:
+                    await browser.close()
+                except Exception:  # noqa: BLE001 - 关闭失败不得掩盖真实提取异常
+                    _LOGGER.debug("to_svg: browser.close 失败（忽略）", exc_info=True)
         if not svg:
             raise RuntimeError(f"目标元素内无内联 SVG：{selector}")
         if not any(tok in svg for tok in ("<path", "<rect", "<circle", "<line", "<polygon", "<text", "<g ")):
