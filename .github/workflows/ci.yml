@@ -29,6 +29,12 @@ jobs:
           pip install -r requirements-dev.txt
           python -m pip check
 
+      # 图表 Hi-Fi 导出（PDF/SVG）依赖 Chromium：playwright 的 pip 包只含驱动，
+      # 浏览器必须单独下载。未安装时 services/ai/hifi_charts/exporter.py 会退化为
+      # 「无 Hi-Fi 轨」，相关用例只能 importorskip 跳过 —— 装了才能真跑。
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
+
       - name: Ruff
         run: ruff check .
 

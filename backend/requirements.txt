@@ -56,6 +56,17 @@ aiohttp==3.14.1
 # 图表渲染数值计算
 numpy==2.4.6
 
+# 图表 Hi-Fi 导出（PDF/SVG）
+# 用途：services/ai/hifi_charts/exporter.py 把渲染好的页面转 PDF/SVG（延迟导入）。
+#   此前该依赖**从未声明**，只在开发机残留里存在 → 干净环境一律退化为
+#   「无 Hi-Fi 轨」，且相关测试只能靠 importorskip 跳过。
+# ⚠️ pip 包只含驱动，浏览器需单独安装：
+#       python -m playwright install chromium
+#   （CI 见 .github/workflows/ci.yml 的「Install Playwright Chromium」步骤）
+# 版本取值依据：基线机器（Python 3.14.4）实装 playwright 1.62.0
+#   （docs/宽松许可替代方案调研_R179_20261106.md 的实装清单）。
+playwright==1.62.0
+
 # 说明：
 # - OCR（rapidocr/pytesseract）见 requirements-ocr.txt
 # - Windows 专用（pywin32/docx2pdf）见 requirements-windows.txt
