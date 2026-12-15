@@ -2996,6 +2996,17 @@ async def generate_outline(scheme_id: str, request: Request, db=Depends(get_db))
                     logger.info("目录生成断线兜底 finish_task 已 shield（task=%s）", task_id)
                 except Exception:
                     logger.warning("目录生成断线兜底 finish_task 失败（task=%s）", task_id, exc_info=True)
+            # ✅ 2026-12-15（P1 · 悬挂写事务）：与正文链 content_finally 齐平 ——
+            #    客户端断开时 task_registry / checkpoint 的写可能停在
+            #    「execute() 已 BEGIN、commit() 未发生」，全局共享连接一旦挂着
+            #    未提交写事务，后续所有写都要等它（最坏锁满 busy_timeout 15s）。
+            #    与正文链同一范式：asyncio.shield 保证外层被取消时回滚仍跑完。
+            try:
+                await asyncio.shield(settle_global_conn("outline_finally"))
+            except asyncio.CancelledError:
+                logger.warning("目录生成收尾悬挂事务收敛被取消（task=%s）", task_id)
+            except Exception:
+                logger.warning("目录生成收尾悬挂事务收敛失败（task=%s，不阻断）", task_id, exc_info=True)
 
     # ✅ 进度增强：审核/修复期间 event_stream 整体挂起（最长 180s），
     #    由心跳通道以 stats_provider 周期性带出阶段与进度（ping 事件）。
@@ -8417,6 +8428,16 @@ async def generate_facts(scheme_id: str, request: Request, db=Depends(get_db)):
                     logger.info("全局事实断线兜底 finish_task 已 shield（task=%s）", task_id)
                 except Exception:
                     logger.warning("全局事实断线兜底 finish_task 失败（task=%s）", task_id, exc_info=True)
+            # ✅ 2026-12-15（P1 · 悬挂写事务）：与正文链 content_finally 齐平 ——
+            #    断连时 task_registry / checkpoint 的写可能停在 BEGIN 未 commit，
+            #    全局共享连接挂着未提交写事务会让后续所有写排队（最坏 15s）。
+            #    asyncio.shield：外层取消时回滚仍要在后台跑完。
+            try:
+                await asyncio.shield(settle_global_conn("facts_finally"))
+            except asyncio.CancelledError:
+                logger.warning("全局事实收尾悬挂事务收敛被取消（task=%s）", task_id)
+            except Exception:
+                logger.warning("全局事实收尾悬挂事务收敛失败（task=%s，不阻断）", task_id, exc_info=True)
 
     return StreamingResponse(
         with_heartbeat(event_stream(), stats_provider=_facts_stats_provider, on_end=_stream_end_guard(_facts_holder)),
