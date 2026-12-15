@@ -4,6 +4,15 @@
 
 一键把招标文件、图纸、地勘、总控方案等资料，转化为**规范合规、图表齐全、可导出 DOCX** 的专项施工方案。
 
+> **版本口径（2026-12-15 校准）**：**运行时版本 = v5.3.0**，唯一事实源是
+> `backend/app/config.py` 的 `APP_VERSION`（与 `frontend/package.json` 的
+> `version` 一致，`/health` 与前端展示都读它）。仓库根目录的
+> `产品需求文档_v5.4.MD` / `技术架构文档_v5.4.MD` / `软件编译计划书_v5.4.MD`
+> 标注的是**文档版本 v5.4**（2026-11-17 发布，文档内已注明「对齐代码版本
+> APP_VERSION = 5.3.0」）；文档版本领先于运行时版本，不代表代码已升级。
+> 两者不一致时以 `APP_VERSION` 为准；升级运行时版本需单独提交并同步
+> `frontend/package.json`。
+
 - **后端**：FastAPI · Python 3.12+ · SQLite (WAL)
 - **前端**：React 18 · TypeScript · Vite · Ant Design 5
 - **图表**：全自动 Mermaid + Chart-JSON + AI Image（导出时自动生图）
