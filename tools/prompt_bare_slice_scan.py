@@ -15,9 +15,20 @@ R202（2026-11-09）把「提示词硬截断全仓扫描」的口径入库成棘
 1. 扫描范围：``<root>/**/*.py``（默认 ``backend/app``，不含测试与前端）。
 2. 命中（hit）= ``Subscript`` 节点，其切片满足
    ``Slice(lower is None, step is None, upper is not None)``，且 ``upper`` 是
-   * **整型常量** ``int >= min_int_limit``（默认 200，即「文本量级」截断），或
-   * **裸名字**（``ast.Name``，如 ``limit`` / ``max_chars`` / ``_MAX_PROMPT_FACTS``）。
-   ``x[a:N]`` / ``x[::N]`` / ``x[:n-1]`` / ``x[:len(y)]`` 等形态**不命中**（见「已知盲区」）。
+   * **整型常量** ``int >= min_int_limit``（默认 200，即「文本量级」截断）；
+   * **裸名字**（``ast.Name``，如 ``limit`` / ``max_chars`` / ``_MAX_PROMPT_FACTS``）；
+   * **Attribute 上界**（R252）且末段属性名命中 :data:`LIMIT_NAME_RE`
+     （如 ``settings.outline_ai_fallback_max_chars`` / ``_sh._TABLE_MAX_ROWS``）——
+     ``upload_outline.py`` R188 注释点名的真实遗漏：上限配置化后 upper 变成
+     Attribute，旧口径直接漏判；
+   * **计算型上界**（R252）且表达式内**非被调用者**的 Name/Attribute 命中
+     :data:`LIMIT_NAME_RE`（如 ``limit // 2`` / ``max(1, capacity - 1)`` /
+     ``max(0, _dd_room - len(_notice) - 1)``）。
+
+   反例**不命中**：``x[a:N]`` / ``x[::N]``（非纯上界）、``x[:-1]`` /
+   ``x[:len(x)-len(suffix)]``（去尾/去后缀）、``x[:i+size]``（分块游标）——
+   这些不丢文本，只是搬运边界。非「切片」形态的截断（``rsplit(sep,1)[0]`` 等）
+   进 :func:`scan_non_slice_cuts` **旁路报告**，不参与登记阻断（见「已知盲区」）。
 
    **计数单位 = 去重后的 ``(相对路径, 归一化 code)``**。``hits`` 保留逐节点明细，
    但 ``zero_ledger`` / ``model_facing_zero_ledger`` 按 ``(path, code)`` 去重——
@@ -56,10 +67,14 @@ CLI（供 CI 直接当门禁用）::
     python tools/prompt_bare_slice_scan.py --root backend/app
     # 退出码：0 = 全部已登记且无僵尸；1 = 有未登记/僵尸；2 = 参数或路径错误
 
-已知盲区（与 docs/提示词硬截断全仓扫描与清零_20261108.md §6 一致）
-----------------------------------------------------------------
-* 经中间变量多次传递后的切片、运行期拼接（f-string）、非切片截断
-  （``rsplit(...)[0]``、按条数丢弃）都不在 AST 判定面内；
+已知盲区（R252 后仍存在的部分）
+--------------------------------
+* **非切片截断**（``rsplit(sep,1)[0]`` / ``split("\\n",1)[0]`` / ``splitlines()[0]``）
+  由 :func:`scan_non_slice_cuts` **旁路报告**：全仓 35 处 ``split(...)[0]`` 里
+  绝大多数是 ``split(':')[0]`` 这类词法切分，若强行纳入登记会灌成白名单、
+  稀释 L1 的约束力；故只做「新增形态可复核」的计数棘轮，不阻断 CI；
+* 经中间变量多次传递后的切片、运行期拼接（f-string、``+`` 拼接后切片）仍不在
+  AST 判定面内；
 * 「留痕」是行窗口启发式，可能把不相干的日志算作留痕，也可能把远处的账目
   误判为零留痕；
 * 作用域名是**启发式**，模型可见不等于「这条一定发给了模型」——登记理由是
@@ -144,6 +159,23 @@ MODEL_VISIBLE_SCOPE_TOKENS: frozenset[str] = frozenset(
 #: 登记表在棘轮测试里的符号名（扫描器只读取，不修改）。
 REGISTRY_SYMBOL: str = "MODEL_FACING_REGISTRY"
 
+#: 「这个上界是文本量级上限」的词表（R252）：Attribute 末段 / 计算表达式里的
+#: 非被调用者名字命中即视为上限。刻意**不含** ``len`` / ``size`` / ``count`` /
+#: ``min`` —— 它们在真实代码里绝大多数出现在「去后缀 / 去尾 / 分块游标 /
+#: 对齐取前 N 个」里，不是文本被静默丢字。
+LIMIT_NAME_RE: re.Pattern[str] = re.compile(
+    r"(?:max|limit|cap|chars|budget|quota|room|capacity|length)",
+    re.IGNORECASE,
+)
+
+#: 被调用者名字不参与「上限词」判定（``max(1, x-1)`` 里的 ``max`` 只是聚合器）。
+_CALL_NAME_EXCLUDE: frozenset[str] = frozenset(
+    {"max", "min", "len", "int", "str", "abs", "round", "float"}
+)
+
+#: 换行分隔符字面量（非切片「只留首行」判定用）。
+_NEWLINE_LITERALS: frozenset[str] = frozenset({"\n", "\r\n", "\r"})
+
 _CAMEL_RE: re.Pattern[str] = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 _WORD_SPLIT_RE: re.Pattern[str] = re.compile(r"[^A-Za-z0-9]+")
 
@@ -157,12 +189,48 @@ def scope_tokens(name: str) -> set[str]:
     return tokens
 
 
-def _is_upper_bound(upper: ast.expr, min_int_limit: int) -> bool:
-    """切片上界是否是本口径认可的「文本量级上限」。"""
+def _limit_like(name: str) -> bool:
+    """名字是否像「文本量级上限」（``_TABLE_MAX_ROWS`` / ``_dd_room`` ...）。"""
+    return bool(LIMIT_NAME_RE.search(name or ""))
+
+
+def _computed_limit_names(upper: ast.expr) -> list[str]:
+    """计算上界里参与判定的名字（排除被调用者，如 ``max`` / ``len`` / ``int``）。"""
+    call_funcs = {id(sub.func) for sub in ast.walk(upper) if isinstance(sub, ast.Call)}
+    names: list[str] = []
+    for sub in ast.walk(upper):
+        if isinstance(sub, ast.Name) and id(sub) not in call_funcs:
+            if sub.id not in _CALL_NAME_EXCLUDE:
+                names.append(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            names.append(sub.attr)
+    return names
+
+
+def _upper_bound_kind(upper: ast.expr, min_int_limit: int) -> str | None:
+    """切片上界是否是本口径认可的「文本量级上限」；是则返回分类。
+
+    分类（写进 :attr:`Hit.bound_kind`，登记表按 ``code`` 建键，分类只供诊断）：
+    ``int``（整型常量 ≥ 阈值）/ ``name``（裸名字）/ ``attr``（Attribute 上限）/
+    ``computed``（含上限词的计算表达式）。
+    """
     if isinstance(upper, ast.Constant):
         value = upper.value
-        return isinstance(value, int) and not isinstance(value, bool) and value >= min_int_limit
-    return isinstance(upper, ast.Name)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= min_int_limit:
+            return "int"
+        return None
+    if isinstance(upper, ast.Name):
+        return "name"
+    if isinstance(upper, ast.Attribute):
+        return "attr" if _limit_like(upper.attr) else None
+    if isinstance(upper, (ast.BinOp, ast.Call, ast.IfExp, ast.Subscript, ast.JoinedStr)):
+        return "computed" if any(_limit_like(n) for n in _computed_limit_names(upper)) else None
+    return None
+
+
+def _is_upper_bound(upper: ast.expr, min_int_limit: int) -> bool:
+    """兼容旧调用点：是否命中（分类见 :func:`_upper_bound_kind`）。"""
+    return _upper_bound_kind(upper, min_int_limit) is not None
 
 
 def _call_name(node: ast.AST) -> str | None:
@@ -195,6 +263,30 @@ class Hit:
     slice_src: str
     #: 命中的上界判定（调试用）。
     upper: str
+    #: 上界分类：``int`` / ``name`` / ``attr`` / ``computed``（R252 新增后两者）。
+    bound_kind: str = "int"
+
+
+@dataclass(frozen=True)
+class NonSliceCut:
+    """一处**非切片**截断候选（旁路报告，不参与登记阻断）。
+
+    ``kind``：
+    * ``tail-cut`` —— ``rsplit(sep, 1)[0]`` / ``rpartition(sep)[0]``：丢掉最后一段；
+    * ``head-cut`` —— 在换行处 ``split(..., maxsplit)[0]`` / ``splitlines()[0]``：
+      只留首行。
+    """
+
+    #: 相对扫描根的文件路径（正斜杠）。
+    path: str
+    #: 截断所在行（1 基）。
+    line: int
+    #: 所在最内层作用域名（无则 ``<module>``）。
+    scope: str
+    #: ``tail-cut`` / ``head-cut``。
+    kind: str
+    #: 归一化片段（``作用域名: 源码`` 空白折叠）。
+    code: str
 
 
 @dataclass
@@ -204,6 +296,8 @@ class ScanResult:
     files_scanned: int = 0
     files_unparsed: list[str] = field(default_factory=list)
     hits: list[Hit] = field(default_factory=list)
+    #: 非切片截断候选（只报告；见 :class:`NonSliceCut`）。
+    non_slice_cuts: list[NonSliceCut] = field(default_factory=list)
     root: str = ""
 
     @property
@@ -315,10 +409,24 @@ def scan_sources(sources: Mapping[str, str], min_int_limit: int = 200, window: i
                 continue
             sl = node.slice
             if not isinstance(sl, ast.Slice):
+                if _is_constant_index(node, 0):
+                    cut = _non_slice_cut_kind(node)
+                    if cut is not None:
+                        scope, _func, _stmt = _enclosing(node, parents)
+                        result.non_slice_cuts.append(
+                            NonSliceCut(
+                                path=path,
+                                line=node.lineno,
+                                scope=scope,
+                                kind=cut,
+                                code=f"{scope}: {' '.join(ast.unparse(node).split())}",
+                            )
+                        )
                 continue
             if sl.lower is not None or sl.step is not None or sl.upper is None:
                 continue
-            if not _is_upper_bound(sl.upper, min_int_limit):
+            kind = _upper_bound_kind(sl.upper, min_int_limit)
+            if kind is None:
                 continue
             scope, func, _stmt = _enclosing(node, parents)
             ledgered = _is_ledgered(node, path=path, parents=parents, func=func, lines=lines, window=window)
@@ -332,9 +440,65 @@ def scan_sources(sources: Mapping[str, str], min_int_limit: int = 200, window: i
                     scope=scope,
                     slice_src=slice_src,
                     upper=ast.unparse(sl.upper),
+                    bound_kind=kind,
                 )
             )
     return result
+
+
+def _is_constant_index(node: ast.Subscript, value: int) -> bool:
+    """``x[0]`` 形态（非切片下标）。"""
+    sl = node.slice
+    return isinstance(sl, ast.Constant) and sl.value == value and not isinstance(sl.value, bool)
+
+
+def _is_newline_literal(node: ast.expr | None) -> bool:
+    """分隔符是否是换行（``"\\n"`` / ``chr(10)`` / ``os.linesep`` 语义上算）。"""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value in _NEWLINE_LITERALS
+    if isinstance(node, ast.Call):
+        # ``chr(10)`` / ``str(chr(10))`` 等换行构造
+        return "chr" in ast.unparse(node)
+    if isinstance(node, ast.Attribute):
+        return node.attr == "linesep"
+    return False
+
+
+def _positive_int_literal(node: ast.expr | None) -> int | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _non_slice_cut_kind(node: ast.Subscript) -> str | None:
+    """``x[0]`` 是否构成「非切片截断」；是则返回 ``tail-cut`` / ``head-cut``。
+
+    只收两种高信号形态（其余 ``split(...)[0]`` 都是词法切分，见模块「已知盲区」）：
+    * ``rsplit(sep, 1)[0]`` / ``rpartition(sep)[0]`` —— 丢掉最后一段；
+    * 在**换行**处 ``split(..., maxsplit)[0]`` / ``splitlines()[0]`` —— 只留首行。
+    """
+    call = node.value
+    if not isinstance(call, ast.Call):
+        return None
+    name = _call_name(call)
+    args = list(call.args)
+    if name in ("rsplit", "rpartition"):
+        if name == "rpartition":
+            return "tail-cut"
+        maxsplit = _positive_int_literal(args[1]) if len(args) > 1 else None
+        return "tail-cut" if maxsplit == 1 else None
+    if name == "splitlines":
+        return "head-cut"
+    if name == "split":
+        sep = args[0] if args else None
+        if sep is None or not _is_newline_literal(sep):
+            return None
+        if len(args) > 1:
+            maxsplit = _positive_int_literal(args[1])
+            if maxsplit is None or maxsplit > 1:
+                return None
+        return "head-cut"
+    return None
 
 
 def scan_tree(root: str | Path, min_int_limit: int = 200, window: int = 5) -> ScanResult:
@@ -420,7 +584,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(
             f"[prompt-bare-slice] 文件 {result.files_scanned} · 硬截断 {result.total} · "
             f"零留痕 {len(result.zero_ledger)} · 模型可见零留痕 {model_facing} · "
-            f"登记 {len(registry)} · 未登记 {len(bad)} · 僵尸 {len(stale)}"
+            f"登记 {len(registry)} · 未登记 {len(bad)} · 僵尸 {len(stale)} · "
+            f"非切片截断旁路 {len(result.non_slice_cuts)}"
         )
         for hit in bad:
             print(f"  未登记 {hit.path}:{hit.line}  {hit.code}")

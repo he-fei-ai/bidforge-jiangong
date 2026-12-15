@@ -39,6 +39,19 @@ R250（2026-12-15）重写说明 —— 口径变更与计数差异
    增长全部来自口径放宽（裸名字上限一律纳入，不再只认 ``max_chars``）与新增功能
    （omp / facts_builder / 图表 / 导出等轮次），逐条理由见登记表；这是**放宽扫描面
    后的事实基线**，不是护栏放松（L1 仍要求逐条写理由，L2 仍锁数量不增）。
+
+R252（2026-12-15）盲区收口 —— 上界形态扩展
+------------------------------------------
+扫描器原口径只认「整型常量 ≥200」与「裸名字」两种 upper，``upload_outline.py``
+R188 注释早已点名「上限配置化后 upper 变成 Attribute，棘轮不再命中」。R252 把
+**Attribute 上界**与**计算型上界**（表达式含 max/limit/chars/room 等上限词）
+一并纳入同一套留痕判定；``len(x)-len(y)`` / ``[:-n]`` / ``[:i+size]`` 这类
+去后缀、分块游标明确排除（不是丢字）。非切片截断（``rsplit(sep,1)[0]`` 等）
+进 ``tools`` 的旁路报告，不参与本棘轮阻断（见
+``tests/test_prompt_bare_slice_scan_blindspots_20261215.py``）。
+
+数字随之变化：合计 141 → **150**、登记 31 → **33**、非模型可见 110 → **117**
+（新增 2 条模型可见登记：审计快照逐字段上限、facts_builder 数据字典预算切分）。
 """
 
 from __future__ import annotations
@@ -146,6 +159,12 @@ MODEL_FACING_REGISTRY: dict[tuple[str, str], str] = {
     ): "审计用的**提示词快照**存储上限（落库留档），同时回传 `{role}_truncated` / "
     "`{role}_chars` 显式标记，非发给模型的那份文本。",
     (
+        "services/audit_service.py",
+        "sanitize_config_snapshot: value[: _SNAPSHOT_STRING_LIMITS[f]]",
+    ): "审计快照里**配置字段值**的逐字段长度上限（provider_name / base_url / model 等），"
+    "Scope 名含 snapshot 被判模型可见，但内容只落 ai_config 审计留档、不进提示词。"
+    "R252 起该处 upper 是 Subscript（计算型上界），由增强后的扫描器纳入判定面。",
+    (
         "services/bid_section_context.py",
         "_join_evidence: [item for item in cleaned if item][:_MAX_EVIDENCE]",
     ): "依据**条目数**上限（每条依据完整保留），非文本截断。",
@@ -161,6 +180,12 @@ MODEL_FACING_REGISTRY: dict[tuple[str, str], str] = {
         "services/duplicate_detection.py",
         "find_cross_section_copies: groups[:MAX_COPY_GROUPS]",
     ): "重复组**条目数**上限，且同返回 `truncated` / `overflow` 标记，非静默丢弃。",
+    (
+        "services/facts_builder.py",
+        "render_outline_chapter_facts: dd_block[: max(0, _dd_room - len(_notice) - 1)]",
+    ): "数据字典按预算留 room 切分，**紧接着按最后一个完整行收刀并追加模型可见说明**"
+    "「（数据字典超出本章预算已截断，仅保留靠前条目）」；R252 起该处 upper 是"
+    "计算表达式（含 room/len），由增强后的扫描器纳入判定面。",
     (
         "services/facts_builder.py",
         "_render_facts_text: body[:_keep_n]",
@@ -213,20 +238,21 @@ MODEL_FACING_REGISTRY: dict[tuple[str, str], str] = {
 
 #: 非模型可见路径零留痕裸切的**数量基线**（L2 计数棘轮）。
 #:
-#: 口径（R250 重写后）：计数单位 = 去重后的 `(path, code)` 命中处；模型可见与否
-#: 由「作用域名整词命中 MODEL_VISIBLE_SCOPE_TOKENS」判定（词表见扫描器模块）。
-#: 该口径下恒等式成立：`零留痕总数(141) == 非模型可见(110) + len(登记表)(31)`。
+#: 口径（R250 重写、R252 扩 upper 形态后）：计数单位 = 去重后的 `(path, code)`
+#: 命中处；模型可见与否由「作用域名整词命中 MODEL_VISIBLE_SCOPE_TOKENS」判定
+#: （词表见扫描器模块）。该口径下恒等式成立：
+#: `零留痕总数(150) == 非模型可见(117) + len(登记表)(33)`。
 #:
 #: 历史（可复核）：R202 记 61，R243 记 60→61，R244 复核 61。旧数字由**未入库的
 #: 临时脚本**产出、且按 AST 节点计数（同一 `(path, code)` 多处会重复计数，与按
 #: `(path, code)` 建键的登记表不可对齐），无法复现 → R250 起按真实扫描器重登记：
-#: 非模型可见 110 处。增长来自口径放宽（裸名字上限一律纳入，不再只认 `max_chars`）
-#: 与 R230-R249 新增功能（omp 工作流 / facts_builder / 图表 / 导出），逐条可核对。
+#: 非模型可见 110 处。R252 把 Attribute / 计算型上界纳入判定面后为 117 处
+#: （新增 7 处均为条目数上限、错误摘要、告警文本等非模型输入）。
 #:
 #: 纪律不变：这些截断丢的是「文件名 / 错误摘要 / 条目个数 / 解析头部」等非模型
 #: 输入内容，但**新增**仍需审视 —— 确需新增时必须同时写明理由并更新本常量
 #: （数量变化会让 L2 棘轮报错）。
-NON_MODEL_FACING_BASELINE = 110
+NON_MODEL_FACING_BASELINE = 117
 
 
 @pytest.fixture(scope="module")
