@@ -349,7 +349,17 @@ class TestRuntimeIntegrityProbe:
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 2)
         appdb._probe_task = None
 
-    async def test_probe_loop_warns_on_corruption(self, monkeypatch, caplog):
+    async def test_probe_loop_warns_on_corruption(self, monkeypatch, caplog, tmp_path):
+        # ✅ 2026-12-15 重锚（测试漂移，非实现漂移）：本用例只 patch 了
+        #    ``_quick_check_errors``，却没有让 ``DB_PATH`` 指向**存在**的文件 ——
+        #    而 ``_integrity_probe_once`` 的第一条判据就是「库不存在直接返回空」
+        #    （该语义由 test_probe_once_healthy_and_missing 单独锁定，是实现有意
+        #    为之的零噪声行为）。于是用例是否通过取决于跑测机器上恰好有没有
+        #    data/scheme_assistant.db：CI/全新 clone（无该文件）恒红 1F/19P，
+        #    本机有库则假绿。这里显式造一个存在的主库，断言强度不变。
+        p = tmp_path / "probe.db"
+        _make_db(p)
+        monkeypatch.setattr(appdb, "DB_PATH", p)
         monkeypatch.setattr(appdb, "_quick_check_errors", lambda _p: ["Tree 700 page 700: x"])
         loop_task = asyncio.create_task(appdb._integrity_probe_loop(0.01))
         await asyncio.sleep(0.08)
