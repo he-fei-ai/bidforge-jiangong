@@ -30,16 +30,19 @@ from PIL import Image
 _CODE = "graph TD\n  A[开始] --> B[完成]"
 
 
-def _png_bytes(color, size=(32, 32)):
+def _png_bytes(color, size=(480, 270)):
     """生成真实 PNG，避免测试只覆盖任意字节串。
 
-    默认尺寸 ≥ 32×32 使 PNG 字节 >100（``_chart_ok`` 的最低长度门槛）；
-    更小尺寸（如 8×8 = 76 bytes）会被误判为"渲染失败"，
-    无法区分"渲染失败"与"跨章节借用"两种独立缺陷。
+    ⚠️ 默认尺寸必须是「工程图量级」：``_export_docx_parts`` 的 ``_chart_ok`` 以
+    ``len(bytes) > 100`` 作为「不是渲染失败」的最低门槛。旧默认 32×32 纯色 PNG
+    实测只有 98 bytes（低于门槛）⇒ 跨章借图用例被误判成"图渲染失败"，
+    断言 ``0 == 2`` 恒红（架构师审计 P1）。480×270 实测 >1KB，稳定越过门槛。
     """
     buf = BytesIO()
     Image.new("RGB", size, color).save(buf, format="PNG")
-    return buf.getvalue()
+    data = buf.getvalue()
+    assert len(data) > 100, f"测试夹具过小（{len(data)}B），单调回了 32×32 量级"
+    return data
 
 
 def _section(section_id="s1", order=0, content="正文"):
