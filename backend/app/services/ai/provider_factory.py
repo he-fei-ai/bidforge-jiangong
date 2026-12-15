@@ -4426,6 +4426,18 @@ async def _gate_candidates(candidates: list[dict], scene: str) -> tuple[list[dic
                 else ""
             )
         )
+    # ✅ 2026-12-15（P2 · 可执行文案）：候选为空（从未配置 Provider）时所有跳过
+    #    计数都是 0、last_err 也是 None，旧实现直接抛「所有 AI 提供商调用失败：None」
+    #    —— 既无原因也无动作。这里先给「没配置」的可执行提示，再兜 last_err 缺失。
+    if not candidates:
+        raise RuntimeError(
+            "尚未配置任何 AI 提供商：请在「文本模型配置」页添加并保存一条配置"
+            "（Base URL / 模型 / API Key）后重试"
+        )
+    if last_err is None:
+        raise RuntimeError(
+            "所有 AI 提供商调用失败：候选均不可用（未记录具体原因，请检查运行时开关与密钥）"
+        )
     raise RuntimeError(f"所有 AI 提供商调用失败：{last_err}")
 
 
