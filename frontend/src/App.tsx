@@ -2,6 +2,7 @@ import { Suspense, lazy } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Spin } from "antd";
 import { Layout } from "./components/Layout";
+import ErrorBoundary from "./components/ErrorBoundary";
 
 // ✅ 性能优化：路由级代码分割。
 // 原实现静态 import 全部 6 个页面，导致 antd + 全部页面代码（含 SessionWorkbench
@@ -39,20 +40,24 @@ export default function App() {
   return (
     <BrowserRouter>
       <Layout>
-        <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/" element={<ProjectListPage />} />
-            <Route path="/project/:id" element={<ProjectDetailPage />} />
-            <Route path="/scheme/:id" element={<SchemeWorkbenchPage />} />
-            <Route path="/outline-library" element={<OutlineLibraryPage />} />
-            <Route path="/settings/ai" element={<AIConfigPage />} />
-            <Route path="/settings/ai-image" element={<AIImageConfigPage />} />
-            <Route path="/settings/prompts" element={<PromptEditorPage />} />
-            <Route path="/settings/prompt-metrics" element={<PromptMetricsPage />} />
-            <Route path="/settings/security" element={<SecuritySettingsPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </Suspense>
+        {/* ✅ R253：页面区包错误边界 —— 单页渲染崩溃只隔离该页，侧边栏保持可用，
+            不再让 React 卸载整棵树变成白屏。 */}
+        <ErrorBoundary>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<ProjectListPage />} />
+              <Route path="/project/:id" element={<ProjectDetailPage />} />
+              <Route path="/scheme/:id" element={<SchemeWorkbenchPage />} />
+              <Route path="/outline-library" element={<OutlineLibraryPage />} />
+              <Route path="/settings/ai" element={<AIConfigPage />} />
+              <Route path="/settings/ai-image" element={<AIImageConfigPage />} />
+              <Route path="/settings/prompts" element={<PromptEditorPage />} />
+              <Route path="/settings/prompt-metrics" element={<PromptMetricsPage />} />
+              <Route path="/settings/security" element={<SecuritySettingsPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </ErrorBoundary>
       </Layout>
     </BrowserRouter>
   );
