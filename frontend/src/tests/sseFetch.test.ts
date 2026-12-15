@@ -256,6 +256,48 @@ describe("sseFetch", () => {
       ]),
     ).rejects.toThrow("SSE 数据流空闲超时");
   });
+
+  // ✅ 架构师审计 P2-8（2026-12-15）：建连成功后 abort 监听被移除，取消最迟要等
+  //    下一个心跳（或 45s 空闲超时）才生效 —— 停止按钮按下去「没反应」。
+  //    要求：abort 监听保留到流结束，取消在读取阶段立即可决出。
+  it("建连成功后取消立即生效，不等下一个心跳", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream({
+            start() {
+              /* 已建连但服务端不再产出：reader.read() 永挂 */
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        ),
+      ),
+    );
+    const ctrl = new AbortController();
+    const collect = (async () => {
+      // idleTimeoutMs: 0 = 关掉空闲超时，确保「能否结束」只取决于 abort 是否生效
+      for await (const _ of sseFetch("/t", undefined, {
+        signal: ctrl.signal,
+        idleTimeoutMs: 0,
+      })) {
+        // noop
+      }
+    })();
+
+    // 等建连完成、进入 reader.read() 后再取消（模拟用户点「停止」）
+    await new Promise((r) => setTimeout(r, 10));
+    ctrl.abort();
+
+    await expect(
+      Promise.race([
+        collect.then(() => "finished"),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("取消被推迟到下一个心跳/空闲超时之后")), 200),
+        ),
+      ]),
+    ).resolves.toBe("finished");
+  });
 });
 
 /** 延迟 delayMs 后才产出并关闭 body 的 SSE 响应（模拟慢速流） */

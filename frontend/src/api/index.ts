@@ -1817,14 +1817,21 @@ export async function* sseFetch(
     throw err;
   } finally {
     if (connectTimer !== null) clearTimeout(connectTimer);
-    options?.signal?.removeEventListener("abort", onOuterAbort);
+    // ✅ P2-8（2026-12-15 · 架构师审计）：**不再**在建连成功后摘掉 abort 监听 ——
+    //    旧实现把它放在本 finally 里，建连一完成监听即被移除，此后用户点「停止」
+    //    只能等下一个 chunk 到达（循环顶部才检查 signal.aborted）或空闲超时才生效
+    //    （默认 45s），表现为取消「没反应」。监听改为保留到流结束（下方流式
+    //    finally / 提前抛出分支统一摘除）。
   }
+  const detachAbort = () => options?.signal?.removeEventListener("abort", onOuterAbort);
   if (!resp.ok) {
     // ✅ 2026-10-03：422 校验明细（detail 为数组）此前被丢弃，用户只看到
     //    「SSE 请求失败: 422」无从定位 —— 统一走 describeSseHttpError 翻译。
+    detachAbort();
     throw new Error(await readSseHttpError(resp));
   }
   if (!resp.body) {
+    detachAbort();
     throw new Error("SSE 响应体为空");
   }
   const idleTimeoutMs = options?.idleTimeoutMs ?? 45_000;
@@ -1855,6 +1862,10 @@ export async function* sseFetch(
         try {
           readResult = await Promise.race([
             reader.read(),
+            // ✅ P2-8：读取阶段同样与「外层取消」赛跑 —— 内层 signal 一旦 abort
+            //    立即决出（不依赖 fetch/ReadableStream 实现是否让 pending read
+            //    拒绝），取消时延从「下一个心跳 / 45s 空闲超时」降到 0。
+            abortPromise,
             new Promise<never>((_, reject) => {
               timer = setTimeout(
                 () =>
@@ -1871,7 +1882,7 @@ export async function* sseFetch(
           if (timer !== undefined) clearTimeout(timer);
         }
       } else {
-        readResult = await reader.read();
+        readResult = await Promise.race([reader.read(), abortPromise]);
       }
       if (readResult.done) {
         buffer += decoder.decode();
@@ -1905,6 +1916,9 @@ export async function* sseFetch(
     throw err;
   } finally {
     reader.cancel().catch(() => {});
+    // ✅ P2-8：流结束/取消/异常统一在此摘除外层 abort 监听（避免长生命周期
+    //    AbortSignal 上残留闭包，也避免函数结束后仍触发 inner.abort）。
+    detachAbort();
   }
 }
 
