@@ -1283,18 +1283,58 @@ async def _migrate(conn: aiosqlite.Connection):
     # 旧表主键为 (project_id, chunk_hash)，无法区分方案；重建为 (project_id, scheme_id,
     # chunk_hash)，并把旧 project 级指纹归并为 scheme_id=''（仅影响全项目级事实提取，
     # 让各方案各自重新统计完成段，正确落库）。
+    # ✅ P2-5（2026-12-15 · 架构师审计）：迁移原子化 + 残留自愈 + 缺表自建。
+    #    旧实现是四条裸语句（RENAME → CREATE → INSERT → DROP），任一环失败即留半途状态：
+    #    · CREATE 前中断 → 完成表整表消失（只剩 _fec_old），增量提取进度静默丢失；
+    #    · DROP 前中断 → _fec_old 永久滞留（下次启动 PRAGMA 已见 scheme_id 直接跳过，残留表再也没人处理）。
+    #    另：表缺失时 PRAGMA table_info 返回空集 → 被当「旧表缺列」走 ALTER，抛的正是 ``no such table``，
+    #    而 ``_record_migration_degraded`` 把它当「幂等可重入」只打 DEBUG ⇒ 完成表永远不建、``/health`` 仍 ok，
+    #    增量提取退化为全量重跑（真实 AI 计费）。
+    #    现口径：①建表语句单点复用；②四条语句收进 SAVEPOINT，失败整体回滚到迁移前；
+    #    ③表缺失直接按新结构建；④_fec_old 残留按主键幂等并回后删除（指纹不丢）。
+    _fec_ddl = (
+        "CREATE TABLE IF NOT EXISTS facts_extracted_chunks ("
+        "project_id TEXT NOT NULL, scheme_id TEXT NOT NULL DEFAULT '', "
+        "chunk_hash TEXT NOT NULL, "
+        "extracted_at TEXT DEFAULT (datetime('now','localtime')), "
+        "PRIMARY KEY (project_id, scheme_id, chunk_hash))"
+    )
+    _fec_sp = "fec_scope_migrate"
     try:
+        await conn.execute(f"SAVEPOINT {_fec_sp}")
+        cur = await conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' " "AND name IN ('facts_extracted_chunks', '_fec_old')"
+        )
+        fec_tables = {r[0] for r in await cur.fetchall()}
+        if "facts_extracted_chunks" not in fec_tables:
+            await conn.execute(_fec_ddl)
+            fec_tables.add("facts_extracted_chunks")
+            logger.info("迁移：facts_extracted_chunks 缺失，已按新作用域结构补建")
         cur = await conn.execute("PRAGMA table_info(facts_extracted_chunks)")
         fec_cols = {r[1] for r in await cur.fetchall()}
+        if "_fec_old" in fec_tables:
+            # 上次迁移半途中断的残留：先按主键幂等并回（旧行 scheme_id=''），再删残留表
+            if "scheme_id" in fec_cols:
+                cur = await conn.execute(
+                    "INSERT OR IGNORE INTO facts_extracted_chunks "
+                    "(project_id, scheme_id, chunk_hash, extracted_at) "
+                    "SELECT project_id, '', chunk_hash, extracted_at FROM _fec_old"
+                )
+            else:
+                cur = await conn.execute(
+                    "INSERT OR IGNORE INTO facts_extracted_chunks "
+                    "(project_id, chunk_hash, extracted_at) "
+                    "SELECT project_id, chunk_hash, extracted_at FROM _fec_old"
+                )
+            restored = safe_rowcount(cur, what="facts_extracted_chunks 残留指纹并回")
+            await conn.execute("DROP TABLE _fec_old")
+            logger.warning(
+                "迁移自愈：facts_extracted_chunks 旧作用域残留表已并回 %d 行并删除（上次迁移中断）",
+                restored,
+            )
         if "scheme_id" not in fec_cols:
             await conn.execute("ALTER TABLE facts_extracted_chunks RENAME TO _fec_old")
-            await conn.execute(
-                "CREATE TABLE facts_extracted_chunks ("
-                "project_id TEXT NOT NULL, scheme_id TEXT NOT NULL DEFAULT '', "
-                "chunk_hash TEXT NOT NULL, "
-                "extracted_at TEXT DEFAULT (datetime('now','localtime')), "
-                "PRIMARY KEY (project_id, scheme_id, chunk_hash))"
-            )
+            await conn.execute(_fec_ddl)
             await conn.execute(
                 "INSERT INTO facts_extracted_chunks "
                 "(project_id, scheme_id, chunk_hash, extracted_at) "
@@ -1302,7 +1342,14 @@ async def _migrate(conn: aiosqlite.Connection):
             )
             await conn.execute("DROP TABLE _fec_old")
             logger.info("迁移：facts_extracted_chunks 增加 scheme_id 作用域")
+        await conn.execute(f"RELEASE {_fec_sp}")
     except Exception as e:
+        # 回滚到 SAVEPOINT：半途 RENAME/CREATE 全部撤销，旧表与指纹保持迁移前状态（可重入）
+        try:
+            await conn.execute(f"ROLLBACK TO {_fec_sp}")
+            await conn.execute(f"RELEASE {_fec_sp}")
+        except Exception as rb_err:
+            logger.warning("facts_extracted_chunks 迁移回滚失败（连接可能已不可用）: %s", rb_err)
         # ✅ B1-4（R176）：增量提取完成表作用域升级失败 → 跨方案去重口径错误（降级可见）
         _record_migration_degraded("facts_extracted_chunks 作用域迁移", e)
 

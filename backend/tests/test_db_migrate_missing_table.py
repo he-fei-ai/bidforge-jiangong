@@ -7,8 +7,11 @@
 此时正确行为是幂等跳过；表存在但缺列的旧库迁移路径保持不变。
 """
 
+import sqlite3
+
 import aiosqlite
 import pytest
+from app import db as db_mod
 from app.db import _migrate
 from app.schema_sql import SCHEMA_SQL
 
@@ -99,3 +102,115 @@ class TestStartupSequenceOnLegacyDb:
             assert "idx_ai_config_priority" in ac_idx
         finally:
             await conn.close()
+
+
+class TestFactsExtractedChunksScopeMigration:
+    """facts_extracted_chunks 作用域迁移（project → project+scheme）的原子性与自愈。
+
+    架构师审计 P2-5（2026-12-15）复现的事实：
+      · 迁移是 RENAME → CREATE → INSERT → DROP 四条**裸语句**，任一环失败都会
+        留下半途状态：`facts_extracted_chunks` 可能整表消失（只剩 `_fec_old`），
+        或新表已建好但 `_fec_old` 永久滞留；
+      · 表缺失时 `PRAGMA table_info` 返回空集，被当成「旧表缺列」→ `ALTER TABLE
+        ... RENAME` 抛 ``no such table`` → 又恰是 ``_record_migration_degraded``
+        认定的「幂等跳过」文案 ⇒ 既不建表、也不降级，``/health`` 仍 ok，而增量
+        提取进度静默失效（每次全量重跑 = 真实 AI 计费）。
+    修复口径：①四条语句收进一个 SAVEPOINT，失败整体回滚；②表缺失时直接按新结构
+    建表；③`_fec_old` 残留按主键幂等并回后删除（指纹不丢）。
+    """
+
+    OLD_DDL = (
+        "CREATE TABLE facts_extracted_chunks ("
+        "project_id TEXT NOT NULL, chunk_hash TEXT NOT NULL, "
+        "extracted_at TEXT DEFAULT (datetime('now','localtime')), "
+        "PRIMARY KEY (project_id, chunk_hash))"
+    )
+
+    @staticmethod
+    async def _table_exists(conn, name: str) -> bool:
+        cur = await conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (name,))
+        return (await cur.fetchone()) is not None
+
+    @staticmethod
+    async def _cols(conn, name: str) -> set:
+        cur = await conn.execute(f"PRAGMA table_info({name})")
+        return {r[1] for r in await cur.fetchall()}
+
+    async def test_mid_failure_rolls_back_and_keeps_legacy_table(self, memory_conn):
+        """CREATE 失败（模拟崩溃）后必须整体回滚：旧表仍在、无 `_fec_old` 残骸。"""
+        await memory_conn.execute(self.OLD_DDL)
+        await memory_conn.executemany(
+            "INSERT INTO facts_extracted_chunks (project_id, chunk_hash) VALUES (?,?)",
+            [("p1", "h1"), ("p1", "h2")],
+        )
+        await memory_conn.commit()
+
+        fail = {"on": True}
+        orig_execute = memory_conn.execute
+
+        async def flaky(sql, parameters=()):
+            if fail["on"] and sql.lstrip().startswith("CREATE TABLE") and "facts_extracted_chunks" in sql:
+                raise sqlite3.OperationalError("injected CREATE failure")
+            return await orig_execute(sql, parameters)
+
+        memory_conn.execute = flaky  # 实例级注入，只影响本用例连接
+        try:
+            await _migrate(memory_conn)
+            assert await self._table_exists(
+                memory_conn, "facts_extracted_chunks"
+            ), "迁移中途失败后完成表整表消失（非原子 RENAME 已生效）—— 增量提取进度会被静默丢弃"
+            assert not await self._table_exists(memory_conn, "_fec_old"), "失败后残留 _fec_old 备份表"
+            assert "scheme_id" not in await self._cols(memory_conn, "facts_extracted_chunks")
+            cur = await orig_execute("SELECT COUNT(*) FROM facts_extracted_chunks")
+            assert (await cur.fetchone())[0] == 2, "失败回滚不得丢失旧指纹"
+
+            status = db_mod.migration_status()
+            assert any(
+                "facts_extracted_chunks" in it["scope"] for it in status["items"]
+            ), f"半途失败未登记降级，/health 无法暴露该状态: {status}"
+        finally:
+            fail["on"] = False
+            memory_conn.execute = orig_execute
+
+        # 故障消除后再跑一次：迁移必须能正常完成（回滚没有破坏可重入性）
+        await _migrate(memory_conn)
+        assert "scheme_id" in await self._cols(memory_conn, "facts_extracted_chunks")
+        cur = await memory_conn.execute("SELECT scheme_id, COUNT(*) FROM facts_extracted_chunks GROUP BY scheme_id")
+        rows = await cur.fetchall()
+        assert [(r[0], r[1]) for r in rows] == [("", 2)], f"旧指纹未按 scheme_id='' 归并: {rows}"
+
+    async def test_leftover_fec_old_is_healed_and_residue_dropped(self, memory_conn):
+        """上次迁移只差 DROP 就中断：新表已存在时也要把 `_fec_old` 并回并清掉。"""
+        await memory_conn.execute(
+            "CREATE TABLE facts_extracted_chunks ("
+            "project_id TEXT NOT NULL, scheme_id TEXT NOT NULL DEFAULT '', "
+            "chunk_hash TEXT NOT NULL, "
+            "extracted_at TEXT DEFAULT (datetime('now','localtime')), "
+            "PRIMARY KEY (project_id, scheme_id, chunk_hash))"
+        )
+        await memory_conn.execute(self.OLD_DDL.replace("facts_extracted_chunks", "_fec_old"))
+        await memory_conn.executemany(
+            "INSERT INTO _fec_old (project_id, chunk_hash) VALUES (?,?)",
+            [("p1", "h1"), ("p1", "h2")],
+        )
+        await memory_conn.commit()
+
+        await _migrate(memory_conn)
+
+        assert not await self._table_exists(memory_conn, "_fec_old"), "遗留 _fec_old 未被清理（指纹永久滞留）"
+        cur = await memory_conn.execute(
+            "SELECT project_id, scheme_id, chunk_hash FROM facts_extracted_chunks ORDER BY chunk_hash"
+        )
+        assert [tuple(r) for r in await cur.fetchall()] == [
+            ("p1", "", "h1"),
+            ("p1", "", "h2"),
+        ], "旧指纹未被自愈并回（下次增量提取会全量重跑、重复计费）"
+
+    async def test_missing_table_is_created_not_silently_skipped(self, memory_conn):
+        """半初始化库（未跑 SCHEMA_SQL）上迁移必须建表，而不是被「no such table」吞掉。"""
+        assert not await self._table_exists(memory_conn, "facts_extracted_chunks")
+        await _migrate(memory_conn)
+        assert await self._table_exists(
+            memory_conn, "facts_extracted_chunks"
+        ), "缺表时迁移把 no such table 当幂等跳过 → 完成表永远不存在、/health 仍 ok"
+        assert {"project_id", "scheme_id", "chunk_hash"} <= await self._cols(memory_conn, "facts_extracted_chunks")
