@@ -91,6 +91,7 @@ class OmpAgentExecutor:
         retry_backoff: float | None = None,
         compaction_threshold: int | None = None,
         keep_workspace_on_pause: bool = True,
+        max_total_seconds: float | None = None,
     ):
         self._config_override = config
         self._session_factory = session_factory
@@ -98,6 +99,16 @@ class OmpAgentExecutor:
         self._compaction_override = compaction_threshold
         # 挂起时**保留现场**（人工排查 / 恢复的输入）——「保留现场」是用户明确要求。
         self._keep_workspace_on_pause = bool(keep_workspace_on_pause)
+        # ✅ 2026-12-15（P1 · 长工具链被误杀）：``task.timeout`` 的语义与
+        #    ``OmpRpcSession`` 对齐为**帧间空闲**上限（只要帧还在到达就继续跑）。
+        #    需要总时长硬上限的部署显式给 ``max_total_seconds``（0/None = 不设，
+        #    与旧口径相比只会更宽松，不会误杀健康的长工具链任务）。
+        self._max_total_seconds = max(0.0, float(max_total_seconds or 0))
+
+    @property
+    def max_total_seconds(self) -> float:
+        """单任务总时长上限（0 = 不设，仅受帧间空闲约束）。"""
+        return self._max_total_seconds
 
     # ---------- 配置与探测 ----------
     def _config(self) -> AgentEngineConfig:
@@ -144,6 +155,7 @@ class OmpAgentExecutor:
                 rpc_timeout=self._timeout,
                 system_prompt=system_prompt,
                 env=dict(env),
+                max_total_seconds=self._max_total_seconds,
             )
         from app.services.ai.omp_rpc import OmpRpcSession
 
@@ -156,6 +168,7 @@ class OmpAgentExecutor:
             rpc_timeout=self._timeout,
             system_prompt=system_prompt,
             env=dict(env),
+            max_total_seconds=self._max_total_seconds,
         )
 
     # ---------- 上下文压缩 ----------
@@ -180,7 +193,7 @@ class OmpAgentExecutor:
     # ---------- 单次执行 ----------
     async def _run_once(self, task: AgentTask, workspace: str) -> tuple[str, dict[str, Any]]:
         """跑一次 omp（返回产物与元信息）；失败抛 ``AgentEngineError`` 子类。"""
-        from app.services.ai.omp_rpc import binary_exists
+        from app.services.ai.omp_rpc import OmpRpcTimeout, binary_exists
         from app.services.ai.omp_workflow import _read_output
 
         cfg = self._config()
@@ -231,13 +244,20 @@ class OmpAgentExecutor:
                 frames.append({"type": str(frame.get("type") or "")})
 
         try:
-            async with asyncio.timeout(self._timeout):
-                await session.start()
-                text = await session.run_prompt(
-                    task.prompt or task.instruction, on_frame=_on_frame
-                )
-        except (asyncio.TimeoutError, TimeoutError) as exc:
-            raise AgentTimeoutError(f"omp 执行超过 {self._timeout}s") from exc
+            # ✅ 2026-12-15（P1 · 长工具链被误杀）：这里**不再**用
+            #    ``asyncio.timeout(self._timeout)`` 包总时长 —— ``task.timeout``
+            #    的语义已与 ``OmpRpcSession`` 对齐为「帧间空闲」：只要 omp 还在
+            #    产出帧，多轮工具链跑多久都继续；真的没有帧才由 session 判卡死。
+            #    需要总时长硬上限的部署显式传 ``max_total_seconds``（缺省不设）。
+            await session.start()
+            text = await session.run_prompt(
+                task.prompt or task.instruction, on_frame=_on_frame
+            )
+        except OmpRpcTimeout as exc:
+            # 握手 / 帧间空闲卡死 / 显式总时长上限 —— 统一归为可重试的超时类别
+            raise AgentTimeoutError(
+                f"omp 执行超时（空闲上限 {self._timeout}s）：{exc}"
+            ) from exc
         finally:
             await session.stop(cleanup_workspace=False)
 

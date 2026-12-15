@@ -73,6 +73,15 @@ def _extract_assistant_text(frames: list[dict]) -> str:
     return "".join(chunks)
 
 
+class OmpRpcTimeout(RuntimeError):
+    """omp RPC 超时（ready 握手 / 帧间空闲卡死 / 显式总时长上限）。
+
+    ✅ 2026-12-15：独立类型让上层（``OmpAgentExecutor``）能把「超时」与「协议错误 /
+    进程崩溃」分开归类（``AgentTimeoutError`` → ``meta.kind="timeout"``），
+    不必按错误文案做字符串判定。继承 ``RuntimeError`` 保持既有捕获口径兼容。
+    """
+
+
 def binary_exists(binary: str) -> bool:
     """判断 omp 二进制是否可被执行（绝对/相对路径看文件，否则看 PATH）。"""
     if os.path.isabs(binary) or os.path.split(binary)[1]:
@@ -197,7 +206,7 @@ class OmpRpcSession:
                         return
         except asyncio.TimeoutError:
             await self._kill()
-            raise RuntimeError(f"omp 未在 {self._rpc_timeout}s 内发送 ready 握手帧")
+            raise OmpRpcTimeout(f"omp 未在 {self._rpc_timeout}s 内发送 ready 握手帧")
 
     async def run_prompt(self, text: str, on_frame: Callable[[dict], None] | None = None) -> str:
         """发送 prompt 并消费 NDJSON 帧直到 ``prompt_result``。
@@ -231,7 +240,7 @@ class OmpRpcSession:
                 except asyncio.TimeoutError:
                     total_hit = deadline is not None and time.monotonic() >= deadline
                     await self._kill()
-                    raise RuntimeError(self._timeout_reason(total_hit=total_hit))
+                    raise OmpRpcTimeout(self._timeout_reason(total_hit=total_hit))
                 if not line:
                     await self._kill()
                     raise RuntimeError("omp 进程在任务中途退出")
