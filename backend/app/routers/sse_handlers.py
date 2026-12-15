@@ -8417,6 +8417,15 @@ async def generate_facts(scheme_id: str, request: Request, db=Depends(get_db)):
             # 客户端断开/生成器关闭时，避免后台提取任务泄漏
             if pipe_task is not None and not pipe_task.done():
                 pipe_task.cancel()
+                # ✅ 2026-12-15（P2 · 与同文件另两处齐平）：``cancel()`` 只是
+                #    「请求取消」，必须 await 让协程真正退出 —— 否则收尾期间它
+                #    仍可能继续写 checkpoint（与下面的 finish_task 竞争），
+                #    且任务对象被回收时打 "Task was destroyed but it is pending!"。
+                #    取消风暴里 await 自身也会被取消，故用 BaseException 兜住。
+                try:
+                    await pipe_task
+                except BaseException:
+                    logger.debug("收尾等待事实提取管线任务退出失败（已忽略 · task=%s）", task_id, exc_info=True)
             # ✅ 断开兜底：GeneratorExit 落在 yield 处不经过 except，
             # 幂等清理未终态的任务（finish_task 未执行过才会命中）。
             if has_active_task(task_id):
