@@ -42,6 +42,9 @@ def _format_stream_duration(ms: float) -> str:
 _AUTH_EXEMPT_PATHS = frozenset(
     {
         "/api/v1/health",
+        # ✅ 2026-12-15：`main.py` 为外部探针补的**顶层别名**（同一 handler）也必须
+        #    豁免 —— 否则配置 API_AUTH_TOKEN 后探针拿到 401，被监控判成服务异常。
+        "/health",
         "/docs",
         "/redoc",
         "/openapi.json",

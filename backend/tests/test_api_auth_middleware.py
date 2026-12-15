@@ -159,3 +159,29 @@ def test_malformed_credentials_never_produce_5xx(monkeypatch, raw):
     client = _make_client(monkeypatch, TOKEN)
     resp = client.get("/api/v1/projects", headers={"X-API-Key": raw})
     assert resp.status_code == 401, f"{raw!r} -> {resp.status_code}"
+
+
+def test_root_health_alias_is_exempt(monkeypatch):
+    """顶层 `/health` 别名必须与 `/api/v1/health` 同口径豁免。
+
+    `main.py` 为外部探针（此前累计 34 条 `GET /health -> 404`）补了顶层别名，
+    但中间件白名单只登记了 `/api/v1/health` ⇒ 配了 API_AUTH_TOKEN 后探针拿到
+    401，被监控判成「服务异常」。探活路径两种形态必须一致豁免。
+    """
+    monkeypatch.setattr(settings, "api_auth_token", TOKEN, raising=False)
+    app = FastAPI()
+
+    @app.get("/health")
+    @app.get("/api/v1/health")
+    async def health():
+        return {"status": "ok"}
+
+    @app.get("/api/v1/projects")
+    async def projects():
+        return {"items": []}
+
+    setup_middleware(app)
+    client = TestClient(app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/v1/health").status_code == 200
+    assert client.get("/api/v1/projects").status_code == 401
