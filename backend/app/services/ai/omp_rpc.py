@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import shutil
+import time
 import uuid
 from typing import Callable
 
@@ -100,6 +101,7 @@ class OmpRpcSession:
         system_prompt: str | None = None,
         extra_args: list[str] | None = None,
         env: dict[str, str] | None = None,
+        max_total_seconds: float | None = None,
     ):
         self._binary = binary
         self._model = model
@@ -109,6 +111,13 @@ class OmpRpcSession:
         self._rpc_timeout = rpc_timeout
         self._system_prompt = system_prompt
         self._extra_args = extra_args or []
+        # ✅ 2026-12-15（P1 · 长请求被判死）：``rpc_timeout`` 的语义收敛为**帧间空闲**
+        #    上限（卡死判定），不再是「整段 prompt 的总时长」——omp Agent 模式是
+        #    tool loop，总时长超预算但每帧都在到达是**健康**的，旧口径会把长任务
+        #    在第 N 秒无条件杀掉（Provider 档没有外层总超时，尤其明显）。
+        #    需要总时长上限的调用方显式传 ``max_total_seconds``（0/None = 不设，
+        #    由调用方自己的任务超时兜底）。
+        self._max_total_seconds = max(0.0, float(max_total_seconds or 0))
         # ✅ R237（2026-11-13 · 单轨重构）：Provider 授权以**环境变量**注入子进程。
         #    此前 OmpAgentExecutor 传 ``env=`` 而本类**不接收**该参数 ⇒ 授权注入
         #    实际从未生效（首次真实调用即 TypeError）。此处补齐：``env`` 与父进程
@@ -120,6 +129,11 @@ class OmpRpcSession:
     @property
     def workspace(self) -> str:
         return self._workspace
+
+    @property
+    def max_total_seconds(self) -> float:
+        """单次 prompt 的**总时长**上限（0 = 不设，由调用方兜底）。"""
+        return self._max_total_seconds
 
     def alive(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
@@ -190,6 +204,9 @@ class OmpRpcSession:
 
         ⚠️ R237（2026-11-13 · 单轨重构）：新增 ``on_frame`` **流式帧回调** ——
         执行器据此做流式输出解析（帧计数 / 类型统计），业务层无需解析裸协议。
+
+        ⚠️ 2026-12-15（P1 · 长请求）：超时口径 = **帧间空闲**（每帧重置），
+        不是整段总时长；显式 ``max_total_seconds`` 才额外压总时长上限。
         """
         async with self._lock:
             if not self.alive():
@@ -197,30 +214,51 @@ class OmpRpcSession:
             prompt_id = "p" + uuid.uuid4().hex
             await self._send({"id": prompt_id, "type": "prompt", "message": text})
             frames: list[dict] = []
-            try:
-                async with asyncio.timeout(self._rpc_timeout):
-                    while True:
-                        line = await self._proc.stdout.readline()
-                        if not line:
-                            raise RuntimeError("omp 进程在任务中途退出")
-                        obj = _try_json(line)
-                        if obj is None:
-                            continue
-                        frames.append(obj)
-                        if on_frame is not None:
-                            try:
-                                on_frame(obj)
-                            except Exception:  # noqa: BLE001 — 回调异常不得影响协议消费
-                                logger.debug("run_prompt: on_frame 回调异常（忽略）")
-                        t = obj.get("type")
-                        if t == "prompt_result":
-                            return _extract_assistant_text(frames)
-                        if t == "error":
-                            reason = obj.get("message") or obj.get("error") or "未知错误"
-                            raise RuntimeError(f"omp 返回错误：{reason}")
-            except asyncio.TimeoutError:
-                await self._kill()
-                raise RuntimeError(f"omp 单次 prompt 超过 {self._rpc_timeout}s 未返回 prompt_result")
+            deadline = (
+                time.monotonic() + self._max_total_seconds
+                if self._max_total_seconds > 0
+                else None
+            )
+            while True:
+                timeout = float(self._rpc_timeout)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    timeout = min(timeout, max(0.0, remaining))
+                try:
+                    if timeout <= 0:
+                        raise asyncio.TimeoutError
+                    line = await asyncio.wait_for(self._proc.stdout.readline(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    total_hit = deadline is not None and time.monotonic() >= deadline
+                    await self._kill()
+                    raise RuntimeError(self._timeout_reason(total_hit=total_hit))
+                if not line:
+                    await self._kill()
+                    raise RuntimeError("omp 进程在任务中途退出")
+                obj = _try_json(line)
+                if obj is None:
+                    continue
+                frames.append(obj)
+                if on_frame is not None:
+                    try:
+                        on_frame(obj)
+                    except Exception:  # noqa: BLE001 — 回调异常不得影响协议消费
+                        logger.debug("run_prompt: on_frame 回调异常（忽略）")
+                t = obj.get("type")
+                if t == "prompt_result":
+                    return _extract_assistant_text(frames)
+                if t == "error":
+                    reason = obj.get("message") or obj.get("error") or "未知错误"
+                    raise RuntimeError(f"omp 返回错误：{reason}")
+
+    def _timeout_reason(self, *, total_hit: bool) -> str:
+        """超时原因（区分「卡死」与「总时长上限」，两者处置不同）。"""
+        if total_hit:
+            return (
+                f"omp 单次 prompt 超过 {self._max_total_seconds:g}s 总时长上限"
+                "（帧仍在到达，按调用方预算收口）"
+            )
+        return f"omp 单次 prompt 超过 {self._rpc_timeout}s 未收到任何新帧（判定卡死）"
 
     async def _drain_stderr(self) -> None:
         """后台消费子进程 stderr（防止写满管道阻塞子进程），只留尾部用于诊断。"""

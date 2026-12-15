@@ -161,6 +161,12 @@ class OmpProvider(BaseProvider):
                     workspace=ws,
                     tools=self._tools,
                     rpc_timeout=self._rpc_timeout,
+                    # ✅ 2026-12-15（长请求）：``rpc_timeout`` 现在只判「帧间空闲」，
+                    #    Provider 档没有外层总超时 ⇒ 把 provider 自己的 timeout
+                    #    （provider_factory 按候选超时注入，默认 900s）作为总时长上限；
+                    #    取 max(…, rpc_timeout) 保证总上限不低于空闲预算，
+                    #    不会比旧口径（整段 rpc_timeout）更严。
+                    max_total_seconds=max(float(self.timeout or 0), float(self._rpc_timeout)),
                 )
                 await self._session.start()
             return self._session
