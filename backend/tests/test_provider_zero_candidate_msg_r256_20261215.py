@@ -9,7 +9,6 @@ Provider）时，所有跳过计数都是 0、``last_err`` 为 None，最终抛
 from __future__ import annotations
 
 import pytest
-
 from app.services.ai import provider_factory as pf
 
 

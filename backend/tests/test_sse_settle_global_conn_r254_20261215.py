@@ -21,9 +21,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 import app.db as db_mod
+import pytest
 
 SOURCE = Path(__file__).resolve().parents[1] / "app" / "routers" / "sse_handlers.py"
 TAGS = ("outline_finally", "content_finally", "facts_finally")
