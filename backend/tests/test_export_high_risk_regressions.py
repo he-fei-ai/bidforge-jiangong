@@ -195,7 +195,17 @@ def test_fingerprint_deterministic_for_identical_prep():
 
 @pytest.mark.asyncio
 async def test_auto_image_passes_runtime_image_config(monkeypatch):
-    """导出自动生图必须把当前图像配置完整传给 provider 引擎。"""
+    """导出自动生图必须把当前图像配置完整传给 provider 引擎。
+
+    ✅ 2026-12-15 重锚（测试漂移，非实现漂移）：本用例的期望字典仍是 R252 之前
+    的 6 键形态。R252 已把导出侧内联 settings 读取改为 ``resolve_image_config``
+    （DB 优先、settings 兜底），其返回形态**约定**包含 ``image_provider`` /
+    ``image_max_concurrency`` / ``max_ai_images``（见 image_engine 该函数 docstring），
+    且 ``image_provider`` 确由调用点用于选择生图厂商（export.py `generate_illustration_image`
+    第 5 位实参）、``max_ai_images`` 控制配图预算。实现是有意加宽，测试期望过期。
+    修法：三个新键用**非默认值**显式注入并纳入精确相等断言 —— 断言强度不降反升
+    （仍要求 9 键逐字相等，且能抓出「传了默认值/漏传 provider」）。
+    """
     from app.config import settings
 
     captured = {}
@@ -210,6 +220,9 @@ async def test_auto_image_passes_runtime_image_config(monkeypatch):
     monkeypatch.setattr(settings, "image_model", "image-model-x")
     monkeypatch.setattr(settings, "image_default_size", "4K")
     monkeypatch.setattr(settings, "image_price_per_image", 0.25)
+    monkeypatch.setattr(settings, "image_provider", "custom-provider")
+    monkeypatch.setattr(settings, "image_max_concurrency", 3)
+    monkeypatch.setattr(settings, "max_ai_images", 1)
     monkeypatch.setattr("app.services.ai.image_engine.generate_illustration_image", fake_generate)
 
     code = json.dumps({"prompt": "基坑剖面", "title": "基坑剖面图"}, ensure_ascii=False)
@@ -222,6 +235,9 @@ async def test_auto_image_passes_runtime_image_config(monkeypatch):
         "image_model": "image-model-x",
         "image_default_size": "4K",
         "image_price_per_image": 0.25,
+        "image_provider": "custom-provider",
+        "image_max_concurrency": 3,
+        "max_ai_images": 1,
     }
 
 
